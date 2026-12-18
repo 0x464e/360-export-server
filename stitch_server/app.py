@@ -94,6 +94,9 @@ class Controller:
         self.external = external_settings()
         self.stop = Event()
         self.draining = Event()
+        self.shutdown_requested = Event()
+        self.shutdown_ready = Event()
+        self.manual_upload = asyncio.Semaphore(1)
         self.scan_lock = Lock()
         self.upload_lock = Lock()
         self.started = time.time()
@@ -143,8 +146,17 @@ class Controller:
         self.queue.publish_one(config)
         self.queue.validate_one(config)
 
+    def active_count(self) -> int:
+        with self.db.connect() as conn:
+            return conn.execute(
+                "SELECT (SELECT count(*) FROM jobs WHERE state IN ('running','validating','publishing')) + "
+                "(SELECT count(*) FROM publications WHERE state='intent' AND job IS NULL)"
+            ).fetchone()[0] + int(self.manual_upload.locked())
+
     def maintenance(self) -> None:
         self.queue.expire()
+        if self.shutdown_requested.is_set() and self.active_count() == 0:
+            self.shutdown_ready.set()
         from stitch_server.operations import maintenance
         maintenance(self)
 
@@ -192,11 +204,7 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
                 with suppress(TimeoutError):
                     async with asyncio.timeout(7):
                         while True:
-                            with controller.db.connect() as conn:
-                                current = conn.execute(
-                                    "SELECT 1 FROM jobs WHERE state IN ('running','validating','publishing')"
-                                ).fetchone()
-                            if not current:
+                            if not await asyncio.to_thread(controller.active_count):
                                 break
                             await asyncio.sleep(0.25)
                 controller.stop.set()
@@ -209,11 +217,22 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def response_headers(request: Request, call_next):
+        path = request.url.path
+        is_api = path.startswith("/api")
+        streaming = path.startswith("/api/manual/upload/") or (
+            path.startswith("/api/worker/") and path.endswith("/result") and request.method == "PUT"
+        )
+        if is_api and request.method in {"POST", "PUT", "PATCH"} and not streaming:
+            length = request.headers.get("content-length", "0")
+            if request.headers.get("transfer-encoding") or not length.isascii() or not length.isdigit():
+                return JSONResponse({"detail": "A bounded Content-Length is required"}, status_code=411)
+            if len(length) > 8 or int(length) > 256 * 1024:
+                return JSONResponse({"detail": "Request exceeds the API body limit"}, status_code=413)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"
-        if request.url.path.startswith("/api"):
+        if is_api:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -287,7 +306,7 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
             root = conn.execute("SELECT healthy,detail FROM roots WHERE id=?", (config.storage_id,)).fetchone()
             mode = setting(conn, "queue_mode", "running")
         paths = {}
-        for role in ("input", "output", "staging"):
+        for role in ("input", "output", "staging", "shared_staging"):
             try:
                 usable_root(getattr(config, f"{role}_path"))
                 paths[role] = "available"
@@ -320,8 +339,11 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
                 query += " AND substr(s.path,1,length(?))=?"
                 params.extend([folder + "/", folder + "/"])
             if review:
-                query += (" AND (s.classification IN ('review','pending_probe') OR s.availability='missing' "
-                          "OR EXISTS (SELECT 1 FROM jobs WHERE source=s.id AND state='review'))")
+                query += (
+                    " AND (s.availability='missing' AND p.ownership='managed' OR s.disposition='pending' AND "
+                    "(s.classification IN ('review','pending_probe') OR "
+                    "(SELECT state FROM jobs WHERE source=s.id ORDER BY id DESC LIMIT 1)='review'))"
+                )
             total = conn.execute("SELECT count(*)" + query, params).fetchone()[0]
             directories = {parent for record in conn.execute(
                 "SELECT path FROM sources WHERE root=?", (config.storage_id,),
@@ -353,17 +375,13 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
             mode = setting(conn, "queue_mode", "running")
             rows = conn.execute(
                 "SELECT j.id,j.source,j.action,j.target,j.state,j.message,j.created,j.batch,j.plan,j.next_run,"
-                "s.path,s.availability,r.healthy,a.worker,a.progress,a.started,a.ended,w.name worker_name,p.media_info,"
+                "s.path,s.availability,r.healthy,a.worker,a.progress,a.started,a.ended,a.progress_at,w.name worker_name,p.media_info,"
                 "(SELECT count(*) FROM attempts WHERE job=j.id) attempts FROM jobs j "
                 "JOIN sources s ON s.id=j.source JOIN roots r ON r.id=s.root "
                 "LEFT JOIN attempts a ON a.id=j.attempt LEFT JOIN workers w ON w.id=a.worker "
                 "LEFT JOIN publications p ON p.job=j.id "
                 "ORDER BY j.id DESC LIMIT 500"
             ).fetchall()
-            active = conn.execute(
-                "SELECT (SELECT count(*) FROM jobs WHERE state IN ('running','validating','publishing')) + "
-                "(SELECT count(*) FROM publications WHERE state='intent' AND job IS NULL)"
-            ).fetchone()[0]
             worker_data = worker_list(conn, config.local_worker)
         now = time.time()
         items = []
@@ -372,6 +390,10 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
             plan = json.loads(item.pop("plan"))
             item["media"] = json.loads(item.pop("media_info") or "null")
             item["render"] = plan.get("render")
+            if (row["state"] == "running" and row["progress_at"] and row["started"] and row["progress"]
+                    and 0.15 <= row["progress"] <= 0.9 and row["progress_at"] - row["started"] >= 5):
+                elapsed = row["progress_at"] - row["started"]
+                item["eta_seconds"] = round(elapsed * (1 - row["progress"]) / row["progress"])
             if row["state"] == "queued":
                 eligible = [worker for worker in worker_data if worker["online"]
                             and not worker["paused"] and not worker["draining"]
@@ -389,7 +411,8 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
                     reason = "Waiting for available worker slot"
                 item["waiting"] = reason
             items.append(item)
-        return {"items": items, "mode": mode, "safe_to_stop": not active}
+        return {"items": items, "mode": mode, "safe_to_stop": not controller.active_count(),
+                "shutdown_requested": controller.shutdown_requested.is_set()}
 
     @app.post("/api/jobs/control", dependencies=authorize)
     def job_control(payload: JobControl):
@@ -399,7 +422,17 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
     def queue_mode(mode: Literal["running", "paused", "draining"]):
         with controller.db.connect(write=True) as conn:
             set_setting(conn, "queue_mode", mode)
+        if mode == "running":
+            controller.shutdown_requested.clear()
+            controller.shutdown_ready.clear()
         return {"mode": mode}
+
+    @app.post("/api/shutdown", dependencies=authorize)
+    def finish_and_stop():
+        with controller.db.connect(write=True) as conn:
+            set_setting(conn, "queue_mode", "draining")
+        controller.shutdown_requested.set()
+        return {"mode": "draining", "shutdown_requested": True}
 
     def worker_list(conn, local_enabled: bool):
         return [

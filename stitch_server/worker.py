@@ -30,6 +30,7 @@ class Capabilities(BaseModel):
     cameras: list[str] = []
     bit_depths: list[int] = []
     stitch_modes: list[str] = []
+    flowstate: bool = False
     local: bool = False
 
 
@@ -51,16 +52,19 @@ def capabilities(roots: dict, scratch: Path, limit: int, local: bool = False) ->
     actions = ["flat_copy"]
     helper = helper_path()
     version = None
+    model_files = False
     if helper:
-        from stitch_server.sdk import helper_version
+        from stitch_server.sdk import helper_version, models_path
         version = helper_version(helper)
         if version:
             actions += ["probe", "stitch_video", "stitch_photo"]
+            model_files = models_path(helper).is_dir()
     return Capabilities(
         actions=actions, roots=mapped, max_bytes=limit, scratch_free=shutil.disk_usage(scratch).free,
         sdk=version, local=local,
         cameras=["X5", "X6"] if version else [], bit_depths=[8, 10] if version else [],
-        stitch_modes=["ai", "optical"] if version else [],
+        stitch_modes=(["ai", "optical"] if model_files else ["optical"]) if version else [],
+        flowstate=model_files,
     ).model_dump()
 
 

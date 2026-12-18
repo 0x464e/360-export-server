@@ -8,7 +8,7 @@ import pytest
 
 @pytest.fixture
 def paths(tmp_path):
-    result = {key: tmp_path / key for key in ("input", "output", "stage", "state")}
+    result = {key: tmp_path / key for key in ("input", "output", "stage", "shared", "state")}
     for path in result.values():
         path.mkdir()
     return result

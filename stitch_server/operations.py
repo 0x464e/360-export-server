@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import re
@@ -17,6 +18,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
+from stitch_server.catalog import PROBE_VERSION
 from stitch_server.config import Settings
 from stitch_server.db import encode, set_setting, setting
 from stitch_server.media import MediaError, decode, duration, probe, spherical, streams, validate_flat
@@ -38,7 +40,7 @@ from stitch_server.storage import (
 def save_settings(controller, values: Settings):
     previous = controller.settings()
     next_config = Settings.model_validate({**values.model_dump(), **controller.external})
-    storage_keys = ("input_path", "output_path", "staging_path", "storage_id", "staging_id", "input_marker")
+    storage_keys = ("input_path", "output_path", "staging_path", "shared_staging_path", "storage_id", "staging_id", "input_marker")
     moved = any(getattr(previous, key) != getattr(next_config, key) for key in storage_keys)
     if all((next_config.input_path, next_config.output_path, next_config.staging_path)):
         try:
@@ -46,11 +48,19 @@ def save_settings(controller, values: Settings):
         except (StorageError, OSError):
             pass  # Keep configuration editable when a mount is offline.
         else:
-            validate_layout(*roots)
+            shared = None
+            if next_config.shared_staging_path:
+                try:
+                    shared = usable_root(next_config.shared_staging_path)
+                except (StorageError, OSError):
+                    pass
+            input_root, output_root, private_stage = roots
+            validate_layout(input_root, output_root, private_stage, shared)
     with controller.db.connect(write=True) as conn:
         controller.queue.target_exists(conn, next_config.default_worker)
         if moved and conn.execute(
-            "SELECT 1 FROM jobs WHERE state IN ('queued','running','validating','publishing')"
+            "SELECT 1 FROM jobs WHERE state IN ('queued','running','validating','publishing') "
+            "UNION ALL SELECT 1 FROM publications WHERE state='intent' LIMIT 1"
         ).fetchone():
             raise Conflict("Cancel or finish outstanding jobs before changing storage paths")
         if moved and conn.execute(
@@ -59,8 +69,8 @@ def save_settings(controller, values: Settings):
             raise Conflict("Use the documented offline procedure to move a library with published assets")
         if moved:
             conn.execute("UPDATE roots SET healthy=0,detail='Awaiting scan after settings change'")
-        if previous.policy != next_config.policy or not setting(conn, "configured", False):
-            set_setting(conn, "auto_enabled_at", time.time())
+        if moved or previous.policy != next_config.policy or not setting(conn, "configured", False):
+            set_setting(conn, "automation_needs_baseline", True)
         set_setting(conn, "values", {k: v for k, v in values.model_dump().items() if k not in controller.external})
         set_setting(conn, "configured", True)
     controller.last_scan = 0
@@ -77,13 +87,17 @@ def schedule(controller, config: Settings):
         local = datetime.fromtimestamp(now, zone)
         hour, minute = map(int, config.schedule_at.split(":"))
         scheduled = local.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
-        if scheduled.astimezone(ZoneInfo("UTC")).astimezone(zone).hour == hour:
+        roundtrip = scheduled.astimezone(ZoneInfo("UTC")).astimezone(zone)
+        if (roundtrip.hour, roundtrip.minute) == (hour, minute):
             slot = scheduled.timestamp()
             if controller.started < slot <= now < slot + 60:
                 window = slot
                 schedule_date = scheduled.date().isoformat()
     with controller.db.connect() as conn:
         if not setting(conn, "configured", False) or setting(conn, "queue_mode", "running") != "running":
+            return
+        if (setting(conn, "automation_needs_baseline", True)
+                or setting(conn, "last_inventory_policy") != config.policy):
             return
         enabled = setting(conn, "auto_enabled_at", controller.started)
         if config.policy == "scheduled" and schedule_date == setting(conn, "last_schedule_date"):
@@ -97,7 +111,10 @@ def schedule(controller, config: Settings):
             %s) AND s.classification %s ORDER BY s.id LIMIT 500
         """
         params = (config.storage_id, enabled, cutoff)
-        pending = conn.execute(candidate_sql % ("='probe'", "='pending_probe'"), params).fetchall()
+        pending = conn.execute(
+            candidate_sql % ("='probe' AND json_extract(j.plan,'$.probe_version')=?", "='pending_probe'"),
+            (*params, PROBE_VERSION),
+        ).fetchall()
         ready = (
             conn.execute(candidate_sql % ("!='probe'", "IN ('sphere_video','sphere_photo')"), params).fetchall()
             if config.policy != "scheduled" or window else []
@@ -121,14 +138,15 @@ def cleanup(controller, config: Settings) -> None:
         ).fetchall()
         intents = {row[0] for row in conn.execute("SELECT stage FROM publications WHERE state='intent'")}
     ids = {row["id"] for row in finished}
-    stage = None
-    try:
-        stage = usable_root(config.staging_path)
-    except (OSError, StorageError):
-        pass
-    for root in [controller.queue.scratch, stage]:
-        if root is None:
-            continue
+    roots = [controller.queue.scratch]
+    for raw in [config.staging_path, config.shared_staging_path]:
+        try:
+            root = usable_root(raw)
+            if root not in roots:
+                roots.append(root)
+        except (OSError, StorageError):
+            pass
+    for root in roots:
         try:
             for path in root.iterdir():
                 match = re.fullmatch(r"(?:worker-|publish-)?([0-9a-f]{32})\.(?:mp4|jpg|tmp)", path.name)
@@ -189,6 +207,8 @@ def maintenance(controller):
         cleanup(controller, controller.settings())
         controller.last_cleanup = now
     immich_tick(controller)
+    from stitch_server.notifications import notify
+    notify(controller.db)
 
 
 def manual_validation(path: Path, kind: str) -> dict:
@@ -261,7 +281,8 @@ def manual_record(controller, source_id: int, relative: str, kind: str, source_f
              digest, size, "published" if adopt else "intent", "adopted" if adopt else "manual", current,
              time.time(), encode(details)),
         )
-        conn.execute("UPDATE sources SET disposition='published' WHERE id=?", (source_id,))
+        conn.execute("UPDATE sources SET disposition=? WHERE id=?",
+                     ("published" if adopt else "manual_pending", source_id))
     return {"output": relative, "state": "published" if adopt else "publishing"}
 
 
@@ -313,21 +334,21 @@ def install_routes(app, get_controller, auth):
     async def upload(source_id: int, request: Request):
         controller = get_controller()
         config = controller.settings()
-        stage = usable_root(config.staging_path)
+        stage = await run_in_threadpool(usable_root, config.staging_path)
         raw = request.headers.get("content-length", "")
         if not re.fullmatch(r"[0-9]{1,14}", raw):
             raise HTTPException(411, "Content-Length is required for multipart uploads")
         length = int(raw)
         if not 0 < length <= config.max_bytes + 32 * 1024:
             raise HTTPException(413, "Manual upload exceeds the configured limit")
-        reserve(Path(tempfile.gettempdir()), length)
-        reserve(stage, length)
+        if controller.shutdown_requested.is_set() or controller.manual_upload.locked():
+            raise HTTPException(409, "Wait for the current upload or resume the controller")
+        await run_in_threadpool(reserve, Path(tempfile.gettempdir()), length)
+        await run_in_threadpool(reserve, stage, length)
         target = None
         keep = False
         try:
-            import asyncio
-
-            async with asyncio.timeout(3600):
+            async with controller.manual_upload, asyncio.timeout(3600):
                 async with request.form(max_files=1, max_fields=2, max_part_size=4096) as form:
                     asset = form.get("file")
                     kind, relative = form.get("kind"), form.get("path")

@@ -132,3 +132,54 @@ def test_automatic_schedule_requires_setup_and_never_queues_flat_without_consent
     schedule(controller, config)
     with controller.db.connect() as conn:
         assert not conn.execute("SELECT 1 FROM jobs").fetchone()
+
+
+def test_webhook_emits_counts_without_paths_or_credentials(paths, clip, monkeypatch):
+    from test_durability import configured_queue
+
+    from stitch_server.notifications import notify
+
+    _, db, config, queue = configured_queue(paths, clip)
+    assert queue.enqueue([1], config, "local", flat=True)["jobs"]
+    assert queue.control_jobs([1], "cancel", None) == 1
+    monkeypatch.setenv("STITCH_NOTIFICATION_URL", "https://listener.example.invalid/receive")
+    monkeypatch.setenv("STITCH_NOTIFICATION_TOKEN", "test-bearer")
+    received = []
+
+    def fixture(request):
+        import json
+
+        event = json.loads(request.content)
+        assert request.headers["authorization"] == "Bearer test-bearer"
+        assert event == {"event": "stitch.batch.finished", "batch": request.headers["idempotency-key"],
+                         "counts": {"canceled": 1}}
+        received.append(event)
+        return httpx.Response(204)
+
+    transport = httpx.MockTransport(fixture)
+    notify(db, transport)
+    notify(db, transport)
+    assert len(received) == 1
+
+
+def test_background_policy_has_inventory_baseline(paths, clip):
+    from stitch_server.catalog import scan
+    from stitch_server.operations import save_settings, schedule
+
+    controller = Controller(paths["state"])
+    config = Settings(input_path=str(paths["input"]), output_path=str(paths["output"]),
+                      staging_path=str(paths["stage"]), policy="immediate", stable_seconds=0)
+    old = paths["input"] / "existing.insv"
+    old.write_bytes(clip.read_bytes())
+    save_settings(controller, config)
+    assert scan(controller.db, config)["healthy"]
+    schedule(controller, config)
+    with controller.db.connect() as conn:
+        assert not conn.execute("SELECT id FROM jobs").fetchall()
+    (paths["input"] / "new.insv").write_bytes(clip.read_bytes())
+    assert scan(controller.db, config)["healthy"]
+    schedule(controller, config)
+    with controller.db.connect() as conn:
+        assert [tuple(row) for row in conn.execute(
+            "SELECT j.action,s.path FROM jobs j JOIN sources s ON s.id=j.source"
+        )] == [("probe", "new.insv")]

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from stitch_server.catalog import PROBE_VERSION
 from stitch_server.config import Profile
 from stitch_server.executor import ExecutionError, Heartbeat, subprocess_run
 from stitch_server.media import MediaError, decode, duration, frame_rate, invoke, probe, spherical, streams
@@ -170,7 +171,7 @@ def camera_name(value: str) -> str | None:
 
 def classify(kind: str, vendor: VendorEvidence, info: dict, tags: dict) -> tuple[str, str, dict]:
     model = camera_name(vendor.model)
-    evidence = {"probe_version": 1, "sdk": vendor.sdk, "mode": vendor.mode, "model": model,
+    evidence = {"probe_version": PROBE_VERSION, "sdk": vendor.sdk, "mode": vendor.mode, "model": model,
                 "gyro": vendor.gyro, "gps_status": vendor.gps_status, "gps": None}
     timing = capture_info(tags, kind == "insp")
     evidence["capture"] = timing
@@ -216,7 +217,9 @@ def classify(kind: str, vendor: VendorEvidence, info: dict, tags: dict) -> tuple
     for track in video:
         value = str(track.get("bit_rate", ""))
         rates.append(int(value) if value.isdigit() else 0)
+    frames = str(first.get("nb_frames", ""))
     evidence.update(width=vendor.width, height=vendor.height, fps=str(rate), seconds=length, track_bps=rates,
+                    frames=int(frames) if frames.isdigit() else None,
                     bit_depth=10 if first.get("profile") == "Main 10" else 8,
                     color={key: first.get(key) for key in COLOR_KEYS}, audio=bool(streams(info, "audio")))
     if vendor.gps and timing["utc"]:
@@ -251,6 +254,10 @@ def stitch_plan(evidence: dict, profile: Profile) -> dict:
             "estimated_bytes": round(expected * evidence.get("seconds", 0) / 8) or None}
 
 
+def models_path(helper: Path) -> Path:
+    return Path(os.environ.get("STITCH_SDK_MODELS", str(helper.parent / "models"))).resolve()
+
+
 def render(helper: Path | None, manifest: dict, source: Path, result: Path, pulse: Heartbeat, stop: Event) -> None:
     if not helper:
         raise ExecutionError("unsupported")
@@ -265,7 +272,7 @@ def render(helper: Path | None, manifest: dict, source: Path, result: Path, puls
         check_gpu()
     reserve(result.parent, min(manifest["max_bytes"], plan["estimated_bytes"] or 128 * 1024**2))
     photo = manifest["action"] == "stitch_photo"
-    models = Path(os.environ.get("STITCH_SDK_MODELS", str(helper.parent / "models"))).resolve()
+    models = models_path(helper)
     if (profile.stitch == "ai" or profile.flowstate) and not models.is_dir():
         raise ExecutionError("unsupported")
     with tempfile.TemporaryDirectory() as temp:
@@ -335,6 +342,14 @@ def validate_stitched(path: Path, source: Path, plan: dict) -> dict:
         fps = frame_rate(stream)
         if str(fps) != evidence["fps"] or abs(seconds - evidence["seconds"]) > 1.1 / float(fps):
             raise MediaError("Unexpected frame rate or duration")
+        frames = str(stream.get("nb_frames", ""))
+        if evidence.get("frames") and (not frames.isdigit() or abs(int(frames) - evidence["frames"]) > 1):
+            raise MediaError("Unexpected panorama frame count")
+        try:
+            if abs(float(stream.get("start_time", 0))) > 1 / float(fps):
+                raise MediaError("Unexpected panorama start timestamp")
+        except (ValueError, TypeError) as exc:
+            raise MediaError("Panorama timing could not be verified") from exc
         audio = streams(info, "audio")
         original_audio = streams(probe(source), "audio")
         if len(audio) != len(original_audio) or len(audio) > 1:
@@ -345,8 +360,10 @@ def validate_stitched(path: Path, source: Path, plan: dict) -> dict:
             raise MediaError("Unexpected audio layout or timing")
     check_picture(path, seconds)
     decode(path, seconds, plan["profile"]["full_decode"])
-    return {"seconds": seconds, "bytes": path.stat().st_size,
-            "actual_bps": round(8 * path.stat().st_size / seconds) if seconds else None}
+    rate = str(stream.get("bit_rate", ""))
+    size = path.stat().st_size
+    return {"seconds": seconds, "bytes": size, "actual_bps": int(rate) if seconds and rate.isdigit() else None,
+            "total_bps": round(8 * size / seconds) if seconds else None}
 
 
 def coded_digest(path: Path, photo: bool) -> str:
@@ -412,6 +429,8 @@ def repair(path: Path, source: Path, plan: dict) -> None:
             fields["Keys:CreationDate"] = wall.strftime("%Y:%m:%d %H:%M:%S") + tz[:3] + ":" + tz[3:]
         if gps:
             fields["Keys:GPSCoordinates#"] = f'{gps["latitude"]:+.7f}{gps["longitude"]:+.7f}/'
+    projection_tags = [] if photo else ["XMP-GSpherical:ProjectionType"]
+    projection = exif(path, projection_tags) if projection_tags else {}
     before = coded_digest(path, photo)
     try:
         subprocess.run(["exiftool", "-overwrite_original", *[f"-{key}={value}" for key, value in fields.items()],
@@ -434,5 +453,7 @@ def repair(path: Path, source: Path, plan: dict) -> None:
             valid = str(actual) == str(value)
         if not valid:
             raise MediaError("Repaired metadata failed readback")
-    if before != coded_digest(path, photo) or (not photo and not spherical(probe(path))):
+    projection_after = exif(path, projection_tags) if projection_tags else {}
+    if (before != coded_digest(path, photo) or (not photo and not spherical(probe(path)))
+            or projection.get("XMP-GSpherical:ProjectionType") != projection_after.get("XMP-GSpherical:ProjectionType")):
         raise MediaError("Encoded media or spherical projection changed during metadata repair")

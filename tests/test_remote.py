@@ -46,7 +46,7 @@ def test_separate_worker_process(paths, clip, local, input_shared, output_shared
     with process(["controller", "--port", str(port)], env), httpx.Client(base_url=url) as client:
         wait_for(lambda: alive(client), bool)
         sign_in(client, paths["state"])
-        setup(client, paths, local_worker=local,
+        setup(client, paths, local_worker=local, shared_staging_path=str(paths["shared"]) if output_shared else "",
               transfer="shared-only" if output_shared else "auto" if input_shared else "transfer-only")
         workers = client.post("/api/workers", json={"name": "Desktop"}, headers=HEADERS).json()
         source = client.get("/api/sources").json()["items"][0]
@@ -60,7 +60,7 @@ def test_separate_worker_process(paths, clip, local, input_shared, output_shared
         mappings = paths["state"] / "mappings.json"
         mappings.write_text(json.dumps({
             **({"recordings": str(paths["input"])} if input_shared else {}),
-            **({"staging": str(paths["stage"])} if output_shared else {}),
+            **({"staging": str(paths["shared"])} if output_shared else {}),
         }))
         with process(["worker", "--controller", url, "--id", workers["id"], "--mappings", str(mappings),
                       "--scratch", str(paths["state"] / "worker")], {**env, "STITCH_WORKER_TOKEN": workers["token"]}):

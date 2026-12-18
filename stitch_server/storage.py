@@ -136,8 +136,8 @@ def copy_verified(source: Path, stage: Path, size: int, digest: str,
     sync_dir(stage.parent)
 
 
-def validate_layout(input_root: Path, output_root: Path, stage_root: Path) -> None:
-    roots = (input_root, output_root, stage_root)
+def validate_layout(input_root: Path, output_root: Path, stage_root: Path, shared: Path | None = None) -> None:
+    roots = (input_root, output_root, stage_root, shared) if shared else (input_root, output_root, stage_root)
     for index, root in enumerate(roots):
         if any(root == other or root.is_relative_to(other) for other in roots[index + 1:]):
             raise StorageError("Input, library and staging must be disjoint")

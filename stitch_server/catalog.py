@@ -5,9 +5,10 @@ import time
 from pathlib import Path
 
 from stitch_server.config import Settings
-from stitch_server.db import Database, encode, setting
+from stitch_server.db import Database, encode, set_setting, setting
 from stitch_server.storage import StorageError, components, identity, path_key, root_key, usable_root
 
+PROBE_VERSION = 1
 KINDS = {".mp4", ".insv", ".insp", ".lrv", ".dng", ".jpg", ".jpeg"}
 CAMERA_NAME = re.compile(r"^(?:VID|LRV|IMG)_(\d{8}_\d{6})_(\d{2})_(\d+)$", re.I)
 
@@ -124,6 +125,11 @@ def scan(db: Database, config: Settings) -> dict:
                     (encoded, now, now, classification, reason, group, previous["id"]),
                 )
             else:
+                if previous["evidence"] and json.loads(previous["evidence"]).get("probe_version") != PROBE_VERSION:
+                    conn.execute(
+                        "UPDATE sources SET classification=?,reason=?,evidence=NULL WHERE id=?",
+                        (classification, reason, previous["id"]),
+                    )
                 conn.execute(
                     "UPDATE sources SET last_seen=?, availability='present', "
                     "stable_since=CASE WHEN availability='missing' THEN ? ELSE stable_since END WHERE id=?",
@@ -131,6 +137,13 @@ def scan(db: Database, config: Settings) -> dict:
                 )
         if healthy:
             conn.executemany("UPDATE sources SET availability='missing' WHERE id=?", ((r["id"],) for r in absent))
+        old_policy = setting(conn, "last_inventory_policy")
+        if healthy and setting(conn, "configured", False) and (
+            old_policy != config.policy or setting(conn, "automation_needs_baseline", False)
+        ):
+            set_setting(conn, "auto_enabled_at", time.time())
+            set_setting(conn, "automation_needs_baseline", False)
+            set_setting(conn, "last_inventory_policy", config.policy)
     return {"healthy": healthy, "seen": len(found), "detail": detail}
 
 

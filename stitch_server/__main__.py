@@ -20,9 +20,18 @@ class JsonEvents(logging.Formatter):
 
 
 class ControllerServer(uvicorn.Server):
-    def handle_exit(self, sig, frame):
+    def controller(self):
         app = self.config.app
-        controller = getattr(app.state, "controller", None) if isinstance(app, FastAPI) else None
+        return getattr(app.state, "controller", None) if isinstance(app, FastAPI) else None
+
+    async def on_tick(self, counter: int) -> bool:
+        controller = self.controller()
+        if controller and controller.shutdown_ready.is_set():
+            self.should_exit = True
+        return await super().on_tick(counter)
+
+    def handle_exit(self, sig, frame):
+        controller = self.controller()
         if controller:
             controller.draining.set()
         super().handle_exit(sig, frame)

@@ -168,3 +168,17 @@ def test_draining_fences_new_claims(paths, clip):
         set_setting(conn, "queue_mode", "draining")
     assert queue.claim(remote, cap(), config) is None
     assert job_state(db) == "queued"
+
+
+def test_root_marker_preserves_health_after_last_original_is_removed(paths, clip):
+    source, db, config, _ = configured_queue(paths, clip)
+    (paths["input"] / ".stitch-root").write_text("fixture-id\n")
+    config.storage_id = "verified-recordings"
+    config.input_marker = "fixture-id"
+    assert scan(db, config)["healthy"]
+    source.unlink()
+    assert scan(db, config)["healthy"]
+    with db.connect() as conn:
+        assert conn.execute(
+            "SELECT availability FROM sources WHERE root='verified-recordings'"
+        ).fetchone()[0] == "missing"

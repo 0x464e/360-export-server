@@ -36,6 +36,7 @@ class Settings(BaseModel):
     input_path: str = ""
     output_path: str = ""
     staging_path: str = ""
+    shared_staging_path: str = ""
     input_marker: str = Field(default="", pattern=r"^[a-zA-Z0-9_-]{0,80}$")
     storage_id: str = Field(default="recordings", pattern=r"^[a-zA-Z0-9_-]{1,48}$")
     staging_id: str = Field(default="staging", pattern=r"^[a-zA-Z0-9_-]{1,48}$")
