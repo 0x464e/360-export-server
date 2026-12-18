@@ -132,7 +132,9 @@ def capture_info(tags: dict, photo: bool, timezone: str | None = None, shift_min
 
 
 def tags_for_source(path: Path) -> dict:
-    return exif(path, ["Model", "DateTimeOriginal", "OffsetTimeOriginal", "QuickTime:CreateDate", "Keys:CreationDate"])
+    return exif(path, [
+        "IFD0:Make", "Model", "DateTimeOriginal", "OffsetTimeOriginal", "QuickTime:CreateDate", "Keys:CreationDate",
+    ])
 
 
 def probe_on_worker(helper: Path | None, source: Path, expected: dict, pulse: Heartbeat, stop: Event,
@@ -407,13 +409,16 @@ def repair(path: Path, source: Path, plan: dict) -> None:
     photo = plan["action"] == "stitch_photo"
     width, height = (plan["render"][key] for key in ("width", "height"))
     profile = Profile.model_validate(plan["profile"])
-    timing = capture_info(tags_for_source(source), photo, profile.timezone, profile.clock_shift_minutes)
+    source_tags = tags_for_source(source)
+    timing = capture_info(source_tags, photo, profile.timezone, profile.clock_shift_minutes)
     model = "Insta360 " + plan["evidence"]["model"]
     fields: dict[str, str | int] = {}
     gps = plan["evidence"].get("gps")
     if photo:
+        source_make = source_tags.get("IFD0:Make")
+        make = source_make if source_make in ("Arashi Vision", "Insta360") else "Insta360"
         fields = {
-            "IFD0:Make": "Insta360", "IFD0:Model": model, "XMP-GPano:ProjectionType": "equirectangular",
+            "IFD0:Make": make, "IFD0:Model": model, "XMP-GPano:ProjectionType": "equirectangular",
             "XMP-GPano:UsePanoramaViewer": "True", "XMP-GPano:FullPanoWidthPixels": width,
             "XMP-GPano:FullPanoHeightPixels": height, "XMP-GPano:CroppedAreaImageWidthPixels": width,
             "XMP-GPano:CroppedAreaImageHeightPixels": height, "XMP-GPano:CroppedAreaLeftPixels": 0,

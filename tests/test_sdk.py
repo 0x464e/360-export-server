@@ -109,7 +109,7 @@ def test_photo_probe_and_render_in_real_job_path(paths, monkeypatch):
     original = paths["state"] / "fixture.jpg"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=11904x5952:rate=1",
                     "-frames:v", "1", "-threads", "1", "-q:v", "18", str(original)], check=True)
-    subprocess.run(["exiftool", "-overwrite_original", "-IFD0:Model=Insta360 X5",
+    subprocess.run(["exiftool", "-overwrite_original", "-IFD0:Make=Arashi Vision", "-IFD0:Model=Insta360 X5",
                     "-ExifIFD:DateTimeOriginal=2025:11:21 23:11:09", str(original)],
                    stdout=subprocess.DEVNULL, check=True)
     shutil.copyfile(original, source)
@@ -154,7 +154,8 @@ Path(reply).write_text(json.dumps(payload))
         assert job["state"] == "done", job
     output = paths["output"] / "sample.jpg"
     metadata = exif(output, ["XMP-GPano:ProjectionType", "XMP-GPano:FullPanoWidthPixels",
-                             "ExifIFD:DateTimeOriginal", "ExifIFD:OffsetTimeOriginal"])
+                             "ExifIFD:DateTimeOriginal", "ExifIFD:OffsetTimeOriginal", "IFD0:Make"])
+    assert metadata["IFD0:Make"] == "Arashi Vision"
     assert metadata["XMP-GPano:ProjectionType"] == "equirectangular"
     assert metadata["XMP-GPano:FullPanoWidthPixels"] == 1920
     assert metadata["ExifIFD:DateTimeOriginal"] == "2025:11:21 23:11:09"
