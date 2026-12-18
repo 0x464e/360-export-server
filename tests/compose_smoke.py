@@ -1,4 +1,5 @@
 """Opt-in Compose check on the local Docker socket using an isolated project and fixtures."""
+import argparse
 import os
 import socket
 import subprocess
@@ -13,6 +14,12 @@ HEADERS = {"X-Stitch-Request": "1"}
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sdk-runtime", type=Path, help="also check a private GPU runtime bundle on a Linux GPU host")
+    options = parser.parse_args()
+    sdk = options.sdk_runtime.resolve(strict=True) if options.sdk_runtime else None
+    if sdk and not (sdk / "stitch-sdk-bridge").is_file():
+        parser.error("--sdk-runtime must contain stitch-sdk-bridge")
     if not Path("/var/run/docker.sock").is_socket():
         raise SystemExit("Local Docker socket is required")
     project = f"stitch-fixture-{uuid.uuid4().hex[:8]}"
@@ -32,6 +39,9 @@ def main():
         env = {
             **os.environ,
             "STITCH_PORT": str(port),
+            "STITCH_VENDOR_DIR": str(sdk) if sdk else "",
+            "STITCH_GPU_MIN_FREE_MIB": "",
+            "STITCH_GPU_ID": "",
             "STITCH_INPUT_DIR": str(input_dir),
             "STITCH_LIBRARY_PARENT": str(destination),
             "STITCH_ADMIN_PASSWORD": "compose-fixture-password",
@@ -46,9 +56,13 @@ def main():
             "STITCH_NOTIFICATION_TOKEN": "",
         }
 
+        compose_files = ["-f", "compose.yaml", "-f", "deploy/compose.gpu.yaml"] if sdk else []
+
         def compose(*args):
-            subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "compose", "-p", project, *args],
-                           env=env, check=True)
+            subprocess.run(
+                ["docker", "--host", "unix:///var/run/docker.sock", "compose", "-p", project, *compose_files, *args],
+                env=env, check=True,
+            )
 
         def login(client):
             result = client.post("/api/login", json={"password": "compose-fixture-password"}, headers=HEADERS)
@@ -58,12 +72,19 @@ def main():
             compose("config", "--quiet")
             compose("up", "--detach", "--build", "--wait", "--wait-timeout", "60")
             url = f"http://127.0.0.1:{port}"
-            with httpx.Client(base_url=url) as client:
+            with httpx.Client(base_url=url, trust_env=False) as client:
                 login(client)
                 configured = client.get("/api/settings").json()
                 assert not configured["configured"]
                 assert all(configured["paths"][key] == "available" for key in ("input", "output", "staging")), configured["paths"]
                 assert client.get("/").status_code == 200
+                if sdk:
+                    wait_for(
+                        lambda: client.get("/api/workers").json(),
+                        lambda rows: any(worker["id"] == "local" and worker["online"]
+                                         and worker["capabilities"]["sdk"] == "3.2.0" for worker in rows),
+                    )
+                    print("GPU Compose worker negotiated Media SDK 3.2.0")
                 config = configured["values"]
                 config["stable_seconds"] = 0
                 client.put("/api/settings", json=config, headers=HEADERS).raise_for_status()
@@ -89,7 +110,7 @@ def main():
                 wait_for(stopped, bool)
             compose("down")
             compose("up", "--detach", "--wait", "--wait-timeout", "60")
-            with httpx.Client(base_url=url) as client:
+            with httpx.Client(base_url=url, trust_env=False) as client:
                 login(client)
                 assert client.get("/api/settings").json()["configured"]
                 client.post("/api/scan", headers=HEADERS).raise_for_status()

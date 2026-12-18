@@ -1,10 +1,15 @@
 services:
   stitch:
+    build:
+      args:
+        STITCH_RUNTIME: jammy
     gpus: all
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,video,graphics,utility
       STITCH_SDK_HELPER: /vendor/stitch-sdk-bridge
       STITCH_SDK_MODELS: /vendor/models
+      STITCH_GPU_MIN_FREE_MIB: "${STITCH_GPU_MIN_FREE_MIB:-}"
+      STITCH_GPU_ID: "${STITCH_GPU_ID:-}"
       LD_LIBRARY_PATH: /vendor/lib
     volumes:
       - type: bind

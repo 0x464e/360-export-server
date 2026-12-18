@@ -79,15 +79,19 @@ cmake -S native -B .local/bridge -DMEDIA_SDK_ROOT=/path/to/media-sdk -DMETADATA_
 cmake --build .local/bridge --config Release
 ```
 
-On Linux, set `STITCH_SDK_HELPER` to the bridge, `STITCH_SDK_MODELS` to the models directory and `LD_LIBRARY_PATH` to the runtime library directories as needed. On Windows, build from an x64 Visual Studio developer shell and put the SDK DLLs and their dependencies beside the bridge executable. Pass `-SdkHelper` and `-SdkModels` to the launcher. CMake accepts paths to the actual packaged include and library roots. The bridge linked and probed a generated invalid file in an isolated Ubuntu 22.04 container. A native Linux rendering worker is the next hardware checkpoint. Windows linking and rendering remain pending after the header check.
+On Linux, set `STITCH_SDK_HELPER` to the bridge, `STITCH_SDK_MODELS` to the models directory and `LD_LIBRARY_PATH` to the runtime library directories as needed. On Windows, build from an x64 Visual Studio developer shell and put the SDK DLLs and their dependencies beside the bridge executable. Pass `-SdkHelper` and `-SdkModels` to the launcher. CMake accepts paths to the actual packaged include and library roots. The Linux bridge was built with GCC 11 and exercised in Ubuntu 22.04 containers on a native Linux NVIDIA host. Windows linking and rendering remain pending after the header check.
 
-The optional GPU Compose command uses a user-prepared runtime directory with `stitch-sdk-bridge`, `lib/` and `models/`. It requires an NVIDIA-compatible local Docker runtime, appropriate host drivers and a runtime bundle with its dependent libraries. The application image itself contains no proprietary binaries or models. Compare runtime dependencies with the SDK's supported Ubuntu environment and use a native worker if the container runtime cannot load them.
+The GPU Compose override builds the application on Ubuntu 22.04. Media SDK 3.2.0 depends on that userspace, including `libtiff.so.5`. The unmodified Debian Bookworm application image failed to load the SDK. The default CPU/remote-only image still uses Bookworm. The Ubuntu variant keeps all vendor binaries and models in the read-only runtime mount.
+
+Prepare a private runtime directory containing `stitch-sdk-bridge`, `lib/` with the supplied Media SDK libraries and `libInsMetaDataSDK.so`, and `models/` with the supplied models. Keep any library symlinks contained in the bundle. You also need a working NVIDIA Docker runtime and compatible host drivers.
 
 ```sh
 STITCH_VENDOR_DIR=/path/to/runtime docker compose -f compose.yaml -f deploy/compose.gpu.yaml up --build -d
 ```
 
 Optional worker environment values `STITCH_GPU_MIN_FREE_MIB` and `STITCH_GPU_ID` enable a machine-selected free VRAM gate using `nvidia-smi`. The first GPU reading is used unless a device is specified. The default has no admission threshold. Missing telemetry under an enabled gate is reported separately from insufficient VRAM.
+
+Run `uv run python tests/compose_smoke.py --sdk-runtime /path/to/runtime` on an isolated Linux Docker host with GPU access to check that the Compose worker can load the SDK and complete a generated flat import and restart. For a real isolated end-to-end render, use the same GPU override with a private test library and queue a known supported fixture with **Validate with full decode** enabled. Verify the resulting file independently before using this setup for your library.
 
 ## Settings and moving storage
 
