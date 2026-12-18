@@ -31,7 +31,7 @@ The C++17 bridge was built with GCC 11 against Media SDK 3.2.0 and InsMetaDataSD
 | X5 photo | 11904×5952, JPEG | — | 1.9 s | 2075 MiB |
 | X6 photo | 15520×7760, JPEG | — | 3.1 s | 2739 MiB |
 
-- All five bridge and published exports passed independent full decode. Video geometry, exact cadence, frame counts, color metadata, audio layout and both spherical markers matched the earlier vendor CLI exports. AAC packet hashes matched. The HEVC and JPEG coded streams differed, so visual comparison remains open.
+- All five bridge and published exports passed independent full decode. Video geometry, exact cadence, frame counts, color metadata, audio layout and both spherical markers matched the earlier vendor CLI exports. AAC packet hashes matched. The HEVC and JPEG coded streams differed.
 - Real video callbacks reached 100%. The invalid render produced a failed completion with no output. The app retained only the five validated publications, verified capture time, GPS and panorama metadata, and preserved encoded media through publication. Both photos were rerun after fixing preservation of their original EXIF manufacturer.
 - Real Bullet Time, PureVideo, ordinary 119.88/59.94 fps, and timelapse controls remained in Review and were refused for stitching.
 - The unmodified Bookworm image could not load the mounted vendor libraries, including `libtiff.so.5`. The GPU override selects Ubuntu 22.04. The default CPU/remote-only image remains Bookworm. The vendor bundle stays a read-only mount outside the build context.
@@ -48,9 +48,24 @@ The project owner tested the application's exports in Immich on desktop and phon
 
 These are qualitative observations from the owner. Export defaults and configurable quality settings remain unchanged. Further bitrate and color calibration is deferred.
 
+## Native Windows and mixed deployment validation
+
+The x64 C++17 bridge was built with MSVC 14.52 against Windows Media SDK 3.2.0 and InsMetaDataSDK 2.0.2. A native Windows x64 Python 3.14 worker rendered on an RTX 5090 and returned results to an isolated Linux GPU Compose controller on the Docker VM. The controller's local worker was online and published a synthetic flat MP4 while the Windows worker was enrolled. Explicitly pinned panorama jobs ran on Windows. The bridge and jobs used AI stitching, FlowState, fusion and the SDK default bitrate, with full-decode validation enabled on the controller.
+
+| Fixture | Independent Windows and Linux output checks | Standalone Windows render | Windows device VRAM at start / sampled peak |
+| --- | --- | ---: | ---: |
+| X6 ordinary video (V6) | 7680×3840, 30000/1001, 757 decoded frames, 25.258567 s, HEVC Main 10, limited-range BT.709, stereo AAC at 48 kHz | 40.4 s | 11676 / 17171 MiB |
+| X6 photo (P6) | 15520×7760, 8-bit baseline JPEG, full decode, GPano dimensions and original EXIF capture time | 22.0 s | 11879 / 14042 MiB |
+
+- Windows process-level GPU counters recorded video decode, video encode, 3D and copy activity for V6, and 3D and copy activity for P6. The whole-device VRAM samples include other desktop activity. V6 progress advanced to completion and the standalone export matched the equivalent Windows vendor CLI export byte for byte.
+- Independent FFprobe, FFmpeg and ExifTool checks confirmed the video spherical markers, capture time, GPS and audio/video timing. The photo retained its original camera tags and capture time. HEVC, AAC and JPEG packet or codestream hashes differed between platforms. In each Windows fixture, the standalone and published coded stream hashes matched. The application published only after validation and metadata repair.
+- The Windows worker enrolled over an isolated SSH forward and reported SDK `3.2.0`, X5/X6, 8/10-bit support and AI, optical and FlowState capabilities. It probed and published V6 and P6 with both directions streamed through the controller. An isolated TrueNAS fixture share also served real UNC reads with HTTP result return. The controller used a local mirror of the fixture copies because the Docker daemon could not traverse the existing NAS mount. The desktop identity could open a scratch copy for writing, so dedicated read-only SMB identity and direct controller mounting remain follow-up checks.
+- An administrator cancellation fenced an in-progress V6 attempt and left no output. Disconnecting only the Windows worker's transport expired the V6 lease, and the same pinned job ran again on Windows and published once after reconnect. Ctrl+C during a native P6 assignment let the launcher return the result and exit successfully.
+- The initial MSVC build raised `0xC0000005` when starting V6. A synthetic mutex program reproduced the crash when it loaded the vendor's app-local MSVC runtime. The bridge build now selects compatible mutex initialization on MSVC. The corrected build passed the native V6 render. [Microsoft STL changelog](https://github.com/microsoft/STL/wiki/Changelog#vs-2022-1710)
+- Native Windows passed nine targeted synthetic tests and the opt-in V6 full-decode smoke test. Two POSIX fixture tests were skipped on Windows. The full Linux Python suite passed with 36 tests and one opt-in skip. Ruff, Pyright and the production web build passed.
+
 ## Remaining checkpoints
 
-- Native Windows linking and rendering remain pending after a header syntax check on Linux.
 - High-frame-rate playback timing, PureVideo and other special modes need separate validation before expanding support.
-- Live Immich scanning, multi-GiB transfers, real UNC/SMB mappings and network storage publication semantics need deployment testing.
+- Live Immich scanning, multi-GiB transfers and network storage publication semantics need deployment testing. A dedicated read-only SMB identity and direct read-only bind mount for the controller still need a scoped TrueNAS deployment test.
 - Split-lens, brackets and other ambiguous source groups remain review cases. Browser preview, visual seam scoring, per-GPU routing and encode checkpointing are beyond this implementation.

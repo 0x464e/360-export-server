@@ -61,25 +61,52 @@ Omit `--mappings` for transfer-only workers. Use [the Linux mapping example](../
 
 ## Windows worker
 
-Use native Windows x64, PowerShell, Python 3.12+, uv, FFmpeg/FFprobe and ExifTool on PATH. Use [the Windows mapping example](../deploy/worker-mappings.windows.json) for UNC paths. For SMB, verify access from the same Windows account that runs the worker. Use user-scoped staging and scratch directories.
+Use a checkout on native Windows x64 with PowerShell, Python 3.12+, `uv`, FFmpeg, FFprobe, and ExifTool on PATH. From the checkout, run `uv sync --locked --no-dev` to install the worker's Python dependencies. Use a compatible NVIDIA driver and the SDK runtime below for stitching. Enroll the worker in **Workers** on the controller and save the ID and token. Run the launcher from a Windows PowerShell console.
 
 ```powershell
 .\deploy\worker.ps1 -Controller https://stitch.example.net -WorkerId WORKER_ID `
-  -Mappings C:\stitch\worker-mappings.json -Scratch C:\stitch\scratch
+  -SdkHelper C:\private\media-sdk\bin\stitch-sdk-bridge.exe `
+  -SdkModels C:\private\media-sdk\bin\models
 ```
 
-The launcher prompts for the token unless `STITCH_WORKER_TOKEN` is already set. Ctrl+C requests drain. A second interrupt cancels current worker processing. A controlled drain lets the current assignment finish while the controller remains available.
+The launcher prompts for the token unless `STITCH_WORKER_TOKEN` is already set. Scratch defaults to `%LOCALAPPDATA%\Insta360StitchServer\scratch`. Set `-Scratch` to use another private writable directory with enough free space for the input and result. In **Workers**, check that the worker is online and reports SDK `3.2.0`. In a mixed deployment, select that worker by name when queueing a probe or stitch. Ctrl+C requests drain. A second interrupt cancels current worker processing. Keep the controller available until the current result is returned.
+
+For shared input with HTTP result return, give the Windows worker account read, list and traverse access to a dedicated recordings share. Test access from the same Windows identity that launches the worker. Save a private mapping file outside the checkout and pass it with `-Mappings C:\private\worker-mappings.json`. Use the logical input ID configured by the controller and a UNC directory. This example uses the default input ID.
+
+```json
+{
+  "recordings": "\\\\nas\\camera-test-fixtures"
+}
+```
+
+The controller needs its own read-only view of the same relative paths and file versions. For Compose, use a host mount that the Docker daemon can traverse and container UID 1000 can read. Check the bind mount from inside the isolated controller before queueing real recordings. Use [the Windows mapping example](../deploy/worker-mappings.windows.json) if you also set up separate shared result staging. With just the recordings mapping, auto routing reads via SMB and uploads the result to the controller over HTTP(S). Leave the final library private to the controller. Omit `-Mappings` to stream both input and result.
 
 ## User-supplied SDK runtime
 
-Use Media SDK 3.2.0 and InsMetaDataSDK 2.0.2 supplied for the platform. Extract them outside the build context, follow the vendor prerequisites for the native OS, and point CMake at the separate SDK roots. Build for x64. Keep the resulting bridge and SDK runtime private. [Insta360 desktop Media SDK reference](https://insta360develop.github.io/Insta360-Developer_Docs/en/x/desktop/media/)
+Use Media SDK 3.2.0 and InsMetaDataSDK 2.0.2 supplied for the platform. Extract them outside the build context and follow the vendor prerequisites for the native OS. Build for x64. Keep the resulting bridge and SDK runtime private. [Insta360 desktop Media SDK reference](https://insta360develop.github.io/Insta360-Developer_Docs/en/x/desktop/media/)
 
 ```sh
 cmake -S native -B .local/bridge -DMEDIA_SDK_ROOT=/path/to/media-sdk -DMETADATA_SDK_ROOT=/path/to/metadata-sdk
 cmake --build .local/bridge --config Release
 ```
 
-On Linux, set `STITCH_SDK_HELPER` to the bridge, `STITCH_SDK_MODELS` to the models directory and `LD_LIBRARY_PATH` to the runtime library directories as needed. On Windows, build from an x64 Visual Studio developer shell and put the SDK DLLs and their dependencies beside the bridge executable. Pass `-SdkHelper` and `-SdkModels` to the launcher. CMake accepts paths to the actual packaged include and library roots. The Linux bridge was built with GCC 11 and exercised in Ubuntu 22.04 containers on a native Linux NVIDIA host. Windows linking and rendering remain pending after the header check.
+On Linux, set `STITCH_SDK_HELPER` to the bridge, `STITCH_SDK_MODELS` to the models directory and `LD_LIBRARY_PATH` to the runtime library directories as needed. The Linux bridge was built with GCC 11 and exercised in Ubuntu 22.04 containers on a native Linux NVIDIA host.
+
+On Windows, install Visual Studio with Desktop development with C++ and CMake. In an x64 Visual Studio developer PowerShell, run the build script from the checkout. Use a private, writable extraction of each SDK and stop any worker using the helper before rebuilding. Pass the directories that contain the SDKs' `include`, `lib` and `bin` folders.
+
+```powershell
+.\deploy\build-bridge.ps1 -MediaSdk C:\private\media-sdk -MetadataSdk C:\private\metadata-sdk
+```
+
+The script builds Release, places `stitch-sdk-bridge.exe` and `InsMetaDataSDK.dll` beside `MediaSDK.dll`, and verifies that the bridge reports protocol `1` and SDK `3.2.0`. Pass the printed executable path and the vendor models directory to the launcher. The bridge uses Microsoft's compatibility definition for mutex construction with the SDK's older app-local MSVC runtime. [Microsoft STL changelog](https://github.com/microsoft/STL/wiki/Changelog#vs-2022-1710)
+
+To check a known supported fixture locally before enrolling, use an isolated copy and set the private paths in your Windows shell. The opt-in test probes, renders, fully decodes and checks metadata repair. Use a fresh checkout with the development dependencies installed via `uv sync --locked`.
+
+```powershell
+$env:STITCH_SMOKE_SOURCE = 'C:\private\fixtures\sample.insv'
+$env:STITCH_SDK_HELPER = 'C:\private\media-sdk\bin\stitch-sdk-bridge.exe'
+uv run --locked pytest tests/test_sdk.py -k opt_in_real_sdk_smoke
+```
 
 The GPU Compose override builds the application on Ubuntu 22.04. Media SDK 3.2.0 depends on that userspace, including `libtiff.so.5`. The unmodified Debian Bookworm application image failed to load the SDK. The default CPU/remote-only image still uses Bookworm. The Ubuntu variant keeps all vendor binaries and models in the read-only runtime mount.
 
