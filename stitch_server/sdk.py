@@ -145,17 +145,22 @@ def probe_on_worker(helper: Path | None, source: Path, expected: dict, pulse: He
         observed = identity(source)
         if not same_identity(expected, observed, 2_000_000_000 if shared else 2**64):
             raise ExecutionError("input")
-        timing = capture_info(tags_for_source(source), source.suffix.lower() == ".insp")
-        anchor = int(datetime.fromisoformat(timing["utc"]).timestamp() * 1000) if timing["utc"] else 0
-        length = 0
-        if anchor:
-            info = probe(source)
-            video = streams(info, "video")
-            if video:
-                length = int(duration(video[0], info) * 1000)
+        anchor = end = 0
+        try:
+            timing = capture_info(tags_for_source(source), source.suffix.lower() == ".insp")
+            if timing["utc"]:
+                info = probe(source)
+                video = streams(info, "video")
+                if video:
+                    anchor = int(datetime.fromisoformat(timing["utc"]).timestamp() * 1000)
+                    end = anchor + int(duration(video[0], info) * 1000)
+        except MediaError:
+            # The independent probe may reject corrupt input before the SDK gets a turn.
+            # Continue without a GPS window so the controller can record the SDK's verdict.
+            anchor = end = 0
         with tempfile.TemporaryDirectory() as temp:
             reply = Path(temp) / "probe.json"
-            subprocess_run([str(helper), "v1", "probe", str(reply), str(source), str(anchor), str(anchor + length)],
+            subprocess_run([str(helper), "v1", "probe", str(reply), str(source), str(anchor), str(end)],
                            pulse, stop, 60, cwd=Path(temp))
             if identity(source) != observed:
                 raise ExecutionError("input")

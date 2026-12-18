@@ -311,7 +311,9 @@ class Queue:
         plan = json.loads(row["plan"])
         try:
             source = self.source_file(plan["inputs"][0], config)
-            category, reason, evidence = classify(source_row["kind"], vendor, probe(source), tags_for_source(source))
+            info = probe(source) if vendor.media_ok and vendor.metadata_ok else {}
+            tags = tags_for_source(source) if info else {}
+            category, reason, evidence = classify(source_row["kind"], vendor, info, tags)
             self.source_file(plan["inputs"][0], config)
         except (OSError, StorageError, MediaError) as exc:
             with self.db.connect(write=True) as conn:

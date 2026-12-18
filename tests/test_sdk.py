@@ -178,3 +178,55 @@ def test_opt_in_real_sdk_smoke(tmp_path):
     render(helper, plan, source, target, lambda _: None, Event())
     validate_stitched(target, source, plan)
     repair(target, source, plan)
+
+
+def test_worker_runs_sdk_probe_when_metadata_tools_reject_input(tmp_path, monkeypatch):
+    from stitch_server import sdk
+    from stitch_server.media import MediaError
+
+    source = tmp_path / "invalid.insv"
+    source.write_bytes(b"synthetic invalid input")
+    negative = vendor(media_ok=False, metadata_ok=False, mode=-1, width=0, height=0,
+                      model="", gyro=False, gps_status="parse_failure")
+
+    def fail_tags(_):
+        raise MediaError("Independent metadata reader rejected the input")
+
+    def bridge(args, *_args, **_kwargs):
+        assert args[1:3] == ["v1", "probe"]
+        assert args[5:] == ["0", "0"]
+        Path(args[3]).write_text(negative.model_dump_json())
+
+    monkeypatch.setattr(sdk, "tags_for_source", fail_tags)
+    monkeypatch.setattr(sdk, "subprocess_run", bridge)
+    assert probe_on_worker(tmp_path / "helper", source, identity(source), lambda _: None, Event(),
+                           shared=True) == negative.model_dump()
+
+
+def test_completed_negative_sdk_probe_moves_recording_to_review(paths):
+    from stitch_server.catalog import scan
+    from stitch_server.config import Settings
+    from stitch_server.db import Database, set_setting
+    from stitch_server.queue import VERSION, Queue
+
+    source = paths["input"] / "invalid.insv"
+    source.write_bytes(b"synthetic invalid input")
+    config = Settings(input_path=str(paths["input"]), stable_seconds=0)
+    db = Database(paths["state"] / "catalog.sqlite")
+    with db.connect(write=True) as conn:
+        set_setting(conn, "configured", True)
+    scan(db, config)
+    queue = Queue(db, paths["state"])
+    assert queue.enqueue([1], config, "local", action="probe")["jobs"]
+    job = queue.claim("local", {"protocol": VERSION, "actions": ["probe"], "max_bytes": 1000, "local": True}, config)
+    assert job
+    negative = vendor(media_ok=False, metadata_ok=False, mode=-1, width=0, height=0,
+                      model="", gyro=False, gps_status="parse_failure").model_dump()
+    for _ in range(2):
+        queue.complete_probe("local", job["attempt"], job["token"], negative, config)
+    with db.connect() as conn:
+        assert tuple(conn.execute("SELECT classification,reason FROM sources").fetchone()) == (
+            "review", "SDK could not parse media or camera metadata",
+        )
+        assert conn.execute("SELECT state FROM jobs").fetchone()[0] == "done"
+    assert not queue.enqueue([1], config, "local")["jobs"]
