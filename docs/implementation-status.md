@@ -37,9 +37,20 @@ The C++17 bridge was built with GCC 11 against Media SDK 3.2.0 and InsMetaDataSD
 - The unmodified Bookworm image could not load the mounted vendor libraries, including `libtiff.so.5`. The GPU override selects Ubuntu 22.04. The default CPU/remote-only image remains Bookworm. The vendor bundle stays a read-only mount outside the build context.
 - A healthy rescan and Compose recreation preserved the five exports and their catalog state without duplicate publications. Private evidence and retained exports are referenced by the optional local development notes.
 
+## Manual playback and quality observations
+
+The project owner tested the application's exports in Immich on desktop and phone browsers. Full-quality playback matched local playback, and GPS and known timezones displayed correctly in the tested files. Live Immich scanning remains a separate integration check.
+
+- AI stitching looked better than optical flow on the footage compared.
+- An Insta360 Studio JPEG showed the same subtle washed-out colors as the application's JPEG.
+- A Studio match-source video was approximately twice the size of the SDK-default export, without an obvious visual improvement in that comparison.
+- P5 was an accidental black photograph. Its export remains a technical decode and metadata fixture and is excluded from visual quality comparisons.
+
+These are qualitative observations from the owner. Export defaults and configurable quality settings remain unchanged. Further bitrate and color calibration is deferred.
+
 ## Remaining checkpoints
 
 - Native Windows linking and rendering remain pending after a header syntax check on Linux.
-- Visually compare seams, stabilization, photo orientation, color and perceptual audio sync against the earlier SDK exports. High-frame-rate playback timing, PureVideo and other special modes, and bitrate overrides need separate validation before expanding support.
-- Live Immich scanning and playback, multi-GiB transfers, real UNC/SMB mappings and network storage publication semantics need deployment testing.
+- High-frame-rate playback timing, PureVideo and other special modes need separate validation before expanding support.
+- Live Immich scanning, multi-GiB transfers, real UNC/SMB mappings and network storage publication semantics need deployment testing.
 - Split-lens, brackets and other ambiguous source groups remain review cases. Browser preview, visual seam scoring, per-GPU routing and encode checkpointing are beyond this implementation.
