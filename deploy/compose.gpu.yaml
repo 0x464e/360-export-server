@@ -1,0 +1,15 @@
+services:
+  stitch:
+    gpus: all
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,graphics,utility
+      STITCH_SDK_HELPER: /vendor/stitch-sdk-bridge
+      STITCH_SDK_MODELS: /vendor/models
+      LD_LIBRARY_PATH: /vendor/lib
+    volumes:
+      - type: bind
+        source: ${STITCH_VENDOR_DIR:?Set STITCH_VENDOR_DIR to a local SDK runtime directory}
+        target: /vendor
+        read_only: true
+        bind:
+          create_host_path: false

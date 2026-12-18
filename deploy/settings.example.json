@@ -1,0 +1,8 @@
+{
+  "input_path": "/srv/import",
+  "output_path": "/srv/viewing/library",
+  "staging_path": "/srv/viewing/staging",
+  "storage_id": "recordings",
+  "staging_id": "staging",
+  "policy": "manual"
+}

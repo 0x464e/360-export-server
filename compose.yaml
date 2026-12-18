@@ -1,0 +1,45 @@
+services:
+  stitch:
+    build: .
+    init: true
+    restart: "no"
+    stop_grace_period: 35s
+    ports:
+      - "127.0.0.1:${STITCH_PORT:-8000}:8000"
+    environment:
+      STITCH_INPUT_PATH: /input
+      STITCH_OUTPUT_PATH: /media/library
+      STITCH_STAGING_PATH: /media/staging
+      STITCH_SHARED_STAGING_PATH: "${STITCH_SHARED_STAGING_PATH:-}"
+      STITCH_LOCAL_WORKER: "${STITCH_LOCAL_WORKER:-true}"
+      STITCH_DEFAULT_WORKER: "${STITCH_DEFAULT_WORKER:-local}"
+      STITCH_SECURE_COOKIE: "${STITCH_SECURE_COOKIE:-false}"
+      STITCH_ADMIN_PASSWORD: "${STITCH_ADMIN_PASSWORD:-}"
+      STITCH_IMMICH_URL: "${STITCH_IMMICH_URL:-}"
+      STITCH_IMMICH_LIBRARY: "${STITCH_IMMICH_LIBRARY:-}"
+      STITCH_IMMICH_KEY: "${STITCH_IMMICH_KEY:-}"
+      STITCH_NOTIFICATION_URL: "${STITCH_NOTIFICATION_URL:-}"
+      STITCH_NOTIFICATION_TOKEN: "${STITCH_NOTIFICATION_TOKEN:-}"
+    volumes:
+      - type: bind
+        source: ${STITCH_INPUT_DIR:-./media/input}
+        target: /input
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STITCH_LIBRARY_PARENT:-./media/destination}
+        target: /media
+        bind:
+          create_host_path: false
+      - type: volume
+        source: catalog
+        target: /state
+    healthcheck:
+      test: ["CMD", "/opt/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2)"]
+      interval: 20s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  catalog:
