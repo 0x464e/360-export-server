@@ -173,8 +173,9 @@ def test_opt_in_real_sdk_smoke(tmp_path):
                                         probe(source), tags_for_source(source))
     assert category in {"sphere_video", "sphere_photo"}, why
     photo = category == "sphere_photo"
+    profile = Profile(full_decode=True)
     plan = {"action": "stitch_photo" if photo else "stitch_video", "evidence": evidence,
-            "profile": Profile().model_dump(), "render": stitch_plan(evidence, Profile()), "max_bytes": 256 * 1024**3}
+            "profile": profile.model_dump(), "render": stitch_plan(evidence, profile), "max_bytes": 256 * 1024**3}
     target = tmp_path / ("render.jpg" if photo else "render.mp4")
     render(helper, plan, source, target, lambda _: None, Event())
     validate_stitched(target, source, plan)

@@ -12,7 +12,9 @@ target_compile_features(stitch-sdk-bridge PRIVATE cxx_std_17)
 target_include_directories(stitch-sdk-bridge PRIVATE "${MEDIA_HEADERS}" "${METADATA_HEADERS}")
 target_link_libraries(stitch-sdk-bridge PRIVATE "${MEDIA_LIBRARY}" "${METADATA_LIBRARY}" Threads::Threads)
 if(MSVC)
-    target_compile_definitions(stitch-sdk-bridge PRIVATE WIN32 NOMINMAX)
+    # The Windows SDK 3.2.0 bundle loads its older app-local MSVC runtime.
+    # Match the runtime's mutex initialization ABI with newer MSVC headers.
+    target_compile_definitions(stitch-sdk-bridge PRIVATE WIN32 NOMINMAX _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
     target_compile_options(stitch-sdk-bridge PRIVATE /utf-8 /W4)
 else()
     target_compile_options(stitch-sdk-bridge PRIVATE -Wall -Wextra -Wpedantic)
