@@ -6,7 +6,7 @@ from pathlib import Path
 
 from stitch_server.config import Settings
 from stitch_server.db import Database, encode, setting
-from stitch_server.storage import StorageError, components, file_key, identity, path_key, usable_root
+from stitch_server.storage import StorageError, components, identity, path_key, root_key, usable_root
 
 KINDS = {".mp4", ".insv", ".insp", ".lrv", ".dng", ".jpg", ".jpeg"}
 CAMERA_NAME = re.compile(r"^(?:VID|LRV|IMG)_(\d{8}_\d{6})_(\d{2})_(\d+)$", re.I)
@@ -73,9 +73,9 @@ def scan(db: Database, config: Settings) -> dict:
     now = time.time()
     try:
         root = usable_root(config.input_path)
-        root_identity = file_key(root)
+        root_identity = root_key(root, config.input_marker)
         found, failures = inventory(root)
-        if file_key(root) != root_identity:
+        if root_key(root, config.input_marker) != root_identity:
             raise StorageError("Storage changed during scan")
     except (OSError, StorageError):
         with db.connect(write=True) as conn:
@@ -96,7 +96,9 @@ def scan(db: Database, config: Settings) -> dict:
             row["path"]: row for row in conn.execute("SELECT * FROM sources WHERE root=?", (config.storage_id,))
         }
         absent = [row for name, row in existing.items() if name not in found and row["availability"] == "present"]
-        mass_loss = len(absent) >= 1 and not found or len(absent) >= 10 and len(absent) * 2 >= len(existing)
+        mass_loss = not config.input_marker and (
+            (bool(absent) and not found) or (len(absent) >= 10 and len(absent) * 2 >= len(existing))
+        )
         healthy = not (failures or mass_loss)
         detail = "Scan complete" if healthy else "Incomplete scan or possible storage outage"
         conn.execute(
@@ -122,8 +124,11 @@ def scan(db: Database, config: Settings) -> dict:
                     (encoded, now, now, classification, reason, group, previous["id"]),
                 )
             else:
-                conn.execute("UPDATE sources SET last_seen=?, availability='present' WHERE id=?",
-                             (now, previous["id"]))
+                conn.execute(
+                    "UPDATE sources SET last_seen=?, availability='present', "
+                    "stable_since=CASE WHEN availability='missing' THEN ? ELSE stable_since END WHERE id=?",
+                    (now, now, previous["id"]),
+                )
         if healthy:
             conn.executemany("UPDATE sources SET availability='missing' WHERE id=?", ((r["id"],) for r in absent))
     return {"healthy": healthy, "seen": len(found), "detail": detail}

@@ -8,8 +8,24 @@ from pathlib import Path
 from threading import Event
 
 import uvicorn
+from fastapi import FastAPI
 
 from stitch_server.worker import Remote
+
+
+class JsonEvents(logging.Formatter):
+    def format(self, record):
+        return json.dumps({"time": self.formatTime(record), "level": record.levelname,
+                           "logger": record.name, "event": record.getMessage()})
+
+
+class ControllerServer(uvicorn.Server):
+    def handle_exit(self, sig, frame):
+        app = self.config.app
+        controller = getattr(app.state, "controller", None) if isinstance(app, FastAPI) else None
+        if controller:
+            controller.draining.set()
+        super().handle_exit(sig, frame)
 
 
 def main() -> None:
@@ -26,11 +42,15 @@ def main() -> None:
     worker.add_argument("--max-bytes", type=int, default=256 * 1024**3)
     commands.add_parser("diagnostics")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonEvents())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     if args.command == "controller":
-        uvicorn.run("stitch_server.app:create_app", factory=True, host=args.host, port=args.port,
-                    access_log=False, timeout_graceful_shutdown=12,
-                    proxy_headers=False, limit_concurrency=100)
+        from stitch_server.app import create_app
+
+        config = uvicorn.Config(create_app(), host=args.host, port=args.port, access_log=False,
+                                timeout_graceful_shutdown=12, proxy_headers=False, limit_concurrency=100)
+        ControllerServer(config).run()
     elif args.command == "worker":
         token = os.environ.get("STITCH_WORKER_TOKEN")
         if not token:

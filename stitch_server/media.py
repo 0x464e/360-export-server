@@ -4,13 +4,14 @@ import subprocess
 import tempfile
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 
 class MediaError(ValueError):
     pass
 
 
-def invoke(arguments: list[str], timeout: int = 45) -> dict:
+def invoke(arguments: list[str], timeout: int = 45) -> Any:
     try:
         with tempfile.TemporaryFile() as output:
             result = subprocess.run(arguments, stdout=output, stderr=subprocess.DEVNULL, timeout=timeout)
@@ -63,7 +64,8 @@ def spherical(info: dict) -> bool:
 def decode(path: Path, seconds: float = 0, full: bool = False) -> None:
     base = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file", "-threads", "2"]
     for position in ([0] if full or not seconds else [0, seconds / 2, max(0, seconds - min(0.5, seconds / 4))]):
-        args = base + ["-ss", str(position), "-i", str(path), "-map", "0:v:0", "-map", "0:a?"]
+        seek = ["-ss", str(position)] if position > 0 else []
+        args = base + seek + ["-i", str(path), "-map", "0:v:0", "-map", "0:a?"]
         if not full:
             args += ["-frames:v", "1"]
         try:

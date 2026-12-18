@@ -19,6 +19,7 @@ class Profile(BaseModel):
     max_mbps: float | None = Field(default=None, gt=0, le=1000)
     full_decode: bool = False
     timezone: str | None = None
+    clock_shift_minutes: int = Field(default=0, ge=-1440, le=1440)
 
     @field_validator("timezone")
     @classmethod
@@ -35,6 +36,7 @@ class Settings(BaseModel):
     input_path: str = ""
     output_path: str = ""
     staging_path: str = ""
+    input_marker: str = Field(default="", pattern=r"^[a-zA-Z0-9_-]{0,80}$")
     storage_id: str = Field(default="recordings", pattern=r"^[a-zA-Z0-9_-]{1,48}$")
     staging_id: str = Field(default="staging", pattern=r"^[a-zA-Z0-9_-]{1,48}$")
     local_worker: bool = True
@@ -44,6 +46,7 @@ class Settings(BaseModel):
     delay_seconds: int = Field(default=600, ge=0, le=86400 * 30)
     max_bytes: int = Field(default=256 * 1024**3, ge=1024, le=8 * 1024**4)
     transfer: Literal["auto", "shared-only", "transfer-only"] = "auto"
+    result_transfer: Literal["auto", "shared-only", "transfer-only"] | None = None
     policy: Literal["manual", "immediate", "delayed", "scheduled"] = "manual"
     schedule_at: str = Field(default="02:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     schedule_zone: str = "UTC"

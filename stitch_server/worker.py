@@ -27,6 +27,9 @@ class Capabilities(BaseModel):
     max_bytes: int
     scratch_free: int
     sdk: str | None = None
+    cameras: list[str] = []
+    bit_depths: list[int] = []
+    stitch_modes: list[str] = []
     local: bool = False
 
 
@@ -56,6 +59,8 @@ def capabilities(roots: dict, scratch: Path, limit: int, local: bool = False) ->
     return Capabilities(
         actions=actions, roots=mapped, max_bytes=limit, scratch_free=shutil.disk_usage(scratch).free,
         sdk=version, local=local,
+        cameras=["X5", "X6"] if version else [], bit_depths=[8, 10] if version else [],
+        stitch_modes=["ai", "optical"] if version else [],
     ).model_dump()
 
 
@@ -76,7 +81,7 @@ def local_once(queue, config, stop: Event) -> bool:
         path = queue.result_file(job["attempt"], job)
         if job["action"] == "probe":
             from stitch_server.sdk import probe_on_worker
-            evidence = probe_on_worker(helper_path(), source)
+            evidence = probe_on_worker(helper_path(), source, job["inputs"][0]["identity"], pulse, stop, shared=True)
             queue.complete_probe("local", job["attempt"], job["token"], evidence, config)
         else:
             digest, size = execute(job, source, path, pulse, stop, helper_path())
@@ -190,7 +195,7 @@ class Remote:
                     self.download(prefix, source, item["identity"]["size"], headers, pulse)
                 if job["action"] == "probe":
                     from stitch_server.sdk import probe_on_worker
-                    evidence = probe_on_worker(helper_path(), source)
+                    evidence = probe_on_worker(helper_path(), source, item["identity"], pulse, self.stop, shared=shared_input)
                     self.request("POST", f"{prefix}/probe", headers=headers, json=evidence)
                     return
                 suffix = ".jpg" if job["action"] == "stitch_photo" else ".mp4"
@@ -200,7 +205,8 @@ class Remote:
                 if shared_staging:
                     from stitch_server.storage import copy_verified
                     shared = usable_root(self.roots[job["staging"]])
-                    copy_verified(result, safe_path(shared, f"worker-{job['attempt']}{suffix}"), length, digest)
+                    copy_verified(result, safe_path(shared, f"worker-{job['attempt']}{suffix}"), length, digest,
+                                  lambda: pulse(0.98))
                 else:
                     self.upload(prefix, result, length, headers, pulse)
                 self.request("POST", f"{prefix}/complete", headers=headers, json={"digest": digest, "size": length})

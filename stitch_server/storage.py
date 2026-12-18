@@ -4,8 +4,8 @@ import re
 import shutil
 import stat
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import BinaryIO
 
 BUFFER = 1024 * 1024
 SAMPLE = 64 * 1024
@@ -92,13 +92,15 @@ def same_identity(expected: dict, actual: dict, tolerance_ns: int = 0) -> bool:
     )
 
 
-def checksum(stream: BinaryIO) -> str:
-    return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def file_digest(path: Path) -> str:
+def file_digest(path: Path, tick: Callable[[], None] | None = None) -> str:
     with path.open("rb") as stream:
-        return checksum(stream)
+        if tick is None:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        while block := stream.read(BUFFER):
+            digest.update(block)
+            tick()
+        return digest.hexdigest()
 
 
 def reserve(directory: Path, needed: int) -> None:
@@ -115,13 +117,21 @@ def sync_dir(directory: Path) -> None:
             os.close(fd)
 
 
-def copy_verified(source: Path, stage: Path, size: int, digest: str) -> None:
+def copy_verified(source: Path, stage: Path, size: int, digest: str,
+                  tick: Callable[[], None] | None = None) -> None:
     reserve(stage.parent, size)
     with source.open("rb") as data, stage.open("xb") as target:
-        shutil.copyfileobj(data, target, BUFFER)
+        left = size
+        while left and (block := data.read(min(BUFFER, left))):
+            target.write(block)
+            left -= len(block)
+            if tick:
+                tick()
+        if left or data.read(1):
+            raise StorageError("Transferred result changed length")
         target.flush()
         os.fsync(target.fileno())
-    if stage.stat().st_size != size or file_digest(stage) != digest:
+    if stage.stat().st_size != size or file_digest(stage, tick) != digest:
         raise StorageError("Copied bytes did not match the result")
     sync_dir(stage.parent)
 
@@ -142,3 +152,14 @@ def file_key(path: Path) -> str:
     if not info.st_ino:
         raise StorageError("Filesystem does not expose a stable file identity")
     return f"{info.st_dev}:{info.st_ino}"
+
+
+def root_key(path: Path, marker: str) -> str:
+    if not marker:
+        return file_key(path)
+    label = safe_path(path, ".stitch-root", match_case=False)
+    with label.open("rb") as stream:
+        measured = stream.read(96).strip()
+    if measured != marker.encode("ascii"):
+        raise StorageError("Configured input marker is missing or different")
+    return "marker:" + hashlib.sha256(measured).hexdigest()

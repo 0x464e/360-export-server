@@ -1,15 +1,15 @@
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 
-from stitch_server.storage import StorageError, file_digest, identity, reserve, same_identity
+from stitch_server.storage import BUFFER, StorageError, file_digest, identity, reserve, same_identity
 
 Heartbeat = Callable[[float], None]
 
@@ -28,6 +28,7 @@ def subprocess_run(
         process = subprocess.Popen(
             args, stdin=subprocess.DEVNULL, stdout=output or subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, cwd=cwd, start_new_session=os.name == "posix",
+            env={key: value for key, value in os.environ.items() if not key.startswith("STITCH_")},
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
         )
     except OSError as exc:
@@ -71,8 +72,10 @@ def flat_copy(path: Path, output: Path, pulse: Heartbeat, stop: Event) -> None:
         reserve(output.parent, path.stat().st_size)
     except StorageError as exc:
         raise ExecutionError("disk", True) from exc
-    command = [sys.executable, "-m", "stitch_server.executor", str(path), str(output)]
-    subprocess_run(command, pulse, stop, 24 * 3600)
+    with tempfile.TemporaryDirectory() as temp:
+        progress = Path(temp) / "copy-progress.json"
+        command = [sys.executable, "-m", "stitch_server.executor", str(path), str(output), str(progress)]
+        subprocess_run(command, pulse, stop, 24 * 3600, progress_path=progress)
 
 
 def execute(
@@ -92,11 +95,31 @@ def execute(
         raise ExecutionError("input")
     if not result.is_file() or result.stat().st_size <= 0 or result.stat().st_size > manifest["max_bytes"]:
         raise ExecutionError("render")
-    return file_digest(result), result.stat().st_size
+    def verify_tick() -> None:
+        if stop.is_set():
+            raise ExecutionError("stopped", True)
+        pulse(0.95)
+
+    return file_digest(result, verify_tick), result.stat().st_size
+
+
+def copy_main() -> None:
+    source, result, progress = map(Path, sys.argv[1:])
+    size = source.stat().st_size
+    copied = 0
+    last_progress = 0.0
+    with source.open("rb") as original, result.open("xb") as target:
+        while copied < size and (block := original.read(min(BUFFER, size - copied))):
+            target.write(block)
+            copied += len(block)
+            if time.monotonic() - last_progress >= 0.5:
+                progress.write_text(json.dumps({"progress": copied / size}))
+                last_progress = time.monotonic()
+        if copied != size or original.read(1):
+            raise StorageError("Input changed during copy")
+        target.flush()
+        os.fsync(target.fileno())
 
 
 if __name__ == "__main__":
-    with Path(sys.argv[1]).open("rb") as original, Path(sys.argv[2]).open("xb") as target:
-        shutil.copyfileobj(original, target, 1024 * 1024)
-        target.flush()
-        os.fsync(target.fileno())
+    copy_main()

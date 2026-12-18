@@ -7,7 +7,7 @@ import os
 import re
 import secrets
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Annotated, Literal
@@ -96,9 +96,13 @@ class Controller:
         self.draining = Event()
         self.scan_lock = Lock()
         self.upload_lock = Lock()
+        self.started = time.time()
+        self.last_cleanup = 0.0
         self.last_scan = 0.0
         self.db = Database(state / "catalog.sqlite")
         self.queue = Queue(self.db, state)
+        with self.db.connect(write=True) as conn:
+            conn.execute("UPDATE roots SET healthy=0,detail='Awaiting startup scan'")
 
     def settings(self) -> Settings:
         with self.db.connect() as conn:
@@ -145,6 +149,19 @@ class Controller:
         maintenance(self)
 
 
+def worker_auth(request: Request, worker_id: str, authorization: Annotated[str, Header()] = "") -> str:
+    controller = request.app.state.controller
+    if len(authorization) > 160 or not authorization.startswith("Bearer ") or not controller.queue.authenticate(
+        worker_id, authorization[7:]
+    ):
+        raise HTTPException(401, "Worker authentication required")
+    return worker_id
+
+
+WorkerId = Annotated[str, Depends(worker_auth)]
+Token = Annotated[str, Header(alias="X-Attempt-Token")]
+
+
 def create_app(state_dir: Path | None = None) -> FastAPI:
     state = (state_dir or Path(os.environ.get("STITCH_STATE", "state"))).resolve()
     state.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -156,10 +173,11 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
     login_lock = Lock()
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def lifespan(starting_app: FastAPI):
         nonlocal controller
         with FileLock(state / "controller.lock", timeout=0):
             controller = Controller(state)
+            starting_app.state.controller = controller
             threads = [
                 Thread(target=controller.loop, args=(task, delay), daemon=True)
                 for task, delay in [(controller.catalog_tick, 2), (controller.local_tick, 0.5),
@@ -171,6 +189,16 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
                 yield
             finally:
                 controller.draining.set()
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(7):
+                        while True:
+                            with controller.db.connect() as conn:
+                                current = conn.execute(
+                                    "SELECT 1 FROM jobs WHERE state IN ('running','validating','publishing')"
+                                ).fetchone()
+                            if not current:
+                                break
+                            await asyncio.sleep(0.25)
                 controller.stop.set()
                 for thread in threads:
                     await asyncio.to_thread(thread.join, 4)
@@ -208,6 +236,11 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
     @app.exception_handler(StorageError)
     def conflict_error(_: Request, exc: Exception):
         return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(OSError)
+    def storage_error(_: Request, _exc: OSError):
+        logger.warning("storage_unavailable")
+        return JSONResponse({"detail": "Storage is unavailable or refused the operation"}, status_code=409)
 
     @app.get("/health")
     def health():
@@ -290,11 +323,14 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
                 query += (" AND (s.classification IN ('review','pending_probe') OR s.availability='missing' "
                           "OR EXISTS (SELECT 1 FROM jobs WHERE source=s.id AND state='review'))")
             total = conn.execute("SELECT count(*)" + query, params).fetchone()[0]
+            directories = {parent for record in conn.execute(
+                "SELECT path FROM sources WHERE root=?", (config.storage_id,),
+            ) if (parent := str(Path(record[0]).parent.as_posix())) != "."}
             rows = conn.execute(
                 "SELECT s.*,p.path AS published_path,p.ownership" + query +
                 " ORDER BY s.path COLLATE NOCASE LIMIT 500 OFFSET ?", [*params, max(0, offset)],
             ).fetchall()
-        return {"total": total, "items": [
+        return {"total": total, "folders": sorted(directories, key=str.casefold), "items": [
             {**source_view(row, config.stable_seconds, bool(root and root[0])),
              "proposed": output_path(row["path"], "stitch_photo" if row["kind"] == "insp" else "flat_copy")}
             for row in rows
@@ -317,14 +353,16 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
             mode = setting(conn, "queue_mode", "running")
             rows = conn.execute(
                 "SELECT j.id,j.source,j.action,j.target,j.state,j.message,j.created,j.batch,j.plan,j.next_run,"
-                "s.path,s.availability,r.healthy,a.worker,a.progress,a.started,a.ended,w.name worker_name,"
+                "s.path,s.availability,r.healthy,a.worker,a.progress,a.started,a.ended,w.name worker_name,p.media_info,"
                 "(SELECT count(*) FROM attempts WHERE job=j.id) attempts FROM jobs j "
                 "JOIN sources s ON s.id=j.source JOIN roots r ON r.id=s.root "
                 "LEFT JOIN attempts a ON a.id=j.attempt LEFT JOIN workers w ON w.id=a.worker "
+                "LEFT JOIN publications p ON p.job=j.id "
                 "ORDER BY j.id DESC LIMIT 500"
             ).fetchall()
             active = conn.execute(
-                "SELECT count(*) FROM jobs WHERE state IN ('running','validating','publishing')"
+                "SELECT (SELECT count(*) FROM jobs WHERE state IN ('running','validating','publishing')) + "
+                "(SELECT count(*) FROM publications WHERE state='intent' AND job IS NULL)"
             ).fetchone()[0]
             worker_data = worker_list(conn, config.local_worker)
         now = time.time()
@@ -332,6 +370,8 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
         for row in rows:
             item = dict(row)
             plan = json.loads(item.pop("plan"))
+            item["media"] = json.loads(item.pop("media_info") or "null")
+            item["render"] = plan.get("render")
             if row["state"] == "queued":
                 eligible = [worker for worker in worker_data if worker["online"]
                             and not worker["paused"] and not worker["draining"]
@@ -398,15 +438,6 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
                              (payload.action == "pause", payload.action == "drain", worker_id))
         return {"ok": True}
 
-    def worker_auth(worker_id: str, authorization: Annotated[str, Header()] = "") -> str:
-        if len(authorization) > 160 or not authorization.startswith("Bearer ") or not controller.queue.authenticate(
-            worker_id, authorization[7:]
-        ):
-            raise HTTPException(401, "Worker authentication required")
-        return worker_id
-
-    WorkerId = Annotated[str, Depends(worker_auth)]
-    Token = Annotated[str, Header(alias="X-Attempt-Token")]
     prefix = "/api/worker/{worker_id}"
 
     @app.post(prefix + "/claim")

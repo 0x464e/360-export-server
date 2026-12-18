@@ -11,7 +11,7 @@ from pathlib import Path
 from stitch_server.catalog import source_view
 from stitch_server.config import Profile, Settings
 from stitch_server.db import Database, encode, setting
-from stitch_server.media import MediaError, validate_flat
+from stitch_server.media import MediaError, probe, validate_flat
 from stitch_server.storage import (
     StorageError,
     copy_verified,
@@ -19,6 +19,7 @@ from stitch_server.storage import (
     file_key,
     identity,
     path_key,
+    root_key,
     safe_path,
     same_identity,
     sync_dir,
@@ -48,19 +49,32 @@ def output_path(path: str, action: str) -> str:
 def transfer_route(plan: dict, capability: dict) -> dict | None:
     if capability.get("protocol") != VERSION or plan["action"] not in capability.get("actions", []):
         return None
-    if sum(item["identity"]["size"] for item in plan["inputs"]) > capability.get("max_bytes", 0):
+    input_bytes = sum(item["identity"]["size"] for item in plan["inputs"])
+    if input_bytes > capability.get("max_bytes", 0):
         return None
+    if plan["action"].startswith("stitch_"):
+        evidence = plan["evidence"]
+        if (evidence["sdk"] != capability.get("sdk") or evidence["model"] not in capability.get("cameras", [])
+                or plan["profile"]["stitch"] not in capability.get("stitch_modes", [])
+                or evidence.get("bit_depth", 8) not in capability.get("bit_depths", [])):
+            return None
     if capability.get("local"):
         return {"source": "local", "result": "local"}
     roots = capability.get("roots", [])
-    policy = plan["transfer"]
-    input_route = "shared" if policy != "transfer-only" and all(
+    source_policy = plan["transfer"]
+    result_policy = plan.get("result_transfer") or source_policy
+    input_route = "shared" if source_policy != "transfer-only" and all(
         item["root"] in roots for item in plan["inputs"]
     ) else "transfer"
-    output_route = "shared" if policy != "transfer-only" and plan["staging"] in roots else "transfer"
-    if policy == "shared-only" and (input_route != "shared" or output_route != "shared"):
+    output_route = "shared" if result_policy != "transfer-only" and plan["staging"] in roots else "transfer"
+    if (source_policy == "shared-only" and input_route != "shared"
+            or result_policy == "shared-only" and output_route != "shared"):
         return None
     if "transfer" in (input_route, output_route) and not capability.get("transfer"):
+        return None
+    estimate = input_bytes if plan["action"] == "flat_copy" else (plan.get("render") or {}).get("estimated_bytes")
+    needed = (input_bytes if input_route == "transfer" else 0) + (estimate or 0)
+    if needed > capability.get("scratch_free", 0):
         return None
     return {"source": input_route, "result": output_route}
 
@@ -107,7 +121,7 @@ class Queue:
 
     def enqueue(
         self, ids: list[int], config: Settings, target: str, *, flat: bool = False,
-        action: str | None = None, profile: Profile | None = None,
+        action: str | None = None, profile: Profile | None = None, earliest_stable: float | None = None,
     ) -> dict:
         now = time.time()
         batch = uuid.uuid4().hex
@@ -123,6 +137,8 @@ class Queue:
                                           (source_id, config.storage_id)).fetchone()
                     if not source or not source_view(source, config.stable_seconds, bool(root and root[0]))["ready"]:
                         raise Conflict("Source is unavailable or still settling")
+                    if earliest_stable is not None and source["stable_since"] > earliest_stable:
+                        raise Conflict("Source needs to settle again")
                     if source["disposition"] != "pending":
                         raise Conflict("Source already has a disposition")
                     category = source["classification"]
@@ -144,9 +160,13 @@ class Queue:
                         "inputs": [{"root": source["root"], "path": source["path"],
                                     "identity": json.loads(source["identity"])}],
                         "staging": config.staging_id, "transfer": config.transfer, "max_bytes": config.max_bytes,
+                        "result_transfer": config.result_transfer,
                         "profile": (profile or config.profile).model_dump(),
                         "evidence": json.loads(source["evidence"]) if source["evidence"] else None,
                     }
+                    if selected_action.startswith("stitch_"):
+                        from stitch_server.sdk import stitch_plan
+                        plan["render"] = stitch_plan(plan["evidence"], profile or config.profile)
                     if plan["inputs"][0]["identity"]["size"] > config.max_bytes:
                         raise Conflict("Source exceeds the configured byte limit")
                     cursor = conn.execute(
@@ -155,8 +175,8 @@ class Queue:
                                                      encode(plan), now, now, batch),
                     )
                     accepted.append(cursor.lastrowid)
-                except (Conflict, StorageError, OSError, sqlite3.IntegrityError) as exc:
-                    message = str(exc) if isinstance(exc, (Conflict, StorageError)) else "Source busy or storage unavailable"
+                except (Conflict, StorageError, MediaError, OSError, sqlite3.IntegrityError) as exc:
+                    message = str(exc) if isinstance(exc, (Conflict, StorageError, MediaError)) else "Source busy or storage unavailable"
                     rejected.append({"id": source_id, "reason": message})
         return {"batch": batch, "jobs": accepted, "rejected": rejected}
 
@@ -180,8 +200,9 @@ class Queue:
                 conn.execute("INSERT OR IGNORE INTO workers(id,name) VALUES ('local','Local')")
             conn.execute("UPDATE workers SET last_seen=?, capabilities=? WHERE id=?",
                          (now, encode(capability), worker))
-            control = conn.execute("SELECT paused,draining FROM workers WHERE id=?", (worker,)).fetchone()
-            if not control or any(control) or setting(conn, "queue_mode", "running") != "running":
+            control = conn.execute("SELECT paused,draining,(id!='local' AND secret_hash IS NULL) FROM workers WHERE id=?", (worker,)).fetchone()
+            if (not config.input_path or not control or any(control)
+                    or setting(conn, "queue_mode", "running") != "running"):
                 return None
             if conn.execute("SELECT 1 FROM attempts WHERE worker=? AND state IN ('running','validating','publishing')",
                             (worker,)).fetchone():
@@ -257,6 +278,46 @@ class Queue:
                          (digest, size, attempt))
             conn.execute("UPDATE jobs SET state='validating' WHERE id=?", (row["job"],))
 
+    def complete_probe(self, worker: str, attempt: str, token: str, payload: dict, config: Settings) -> None:
+        from pydantic import ValidationError
+
+        from stitch_server.sdk import VendorEvidence, classify, tags_for_source
+
+        with self.db.connect() as conn:
+            row = self.assignment(conn, worker, attempt, token, allow_done=True)
+            if row["action"] != "probe":
+                raise Conflict("Assignment does not accept probe evidence")
+            if row["state"] == "done":
+                if row["digest"] != token_hash(encode(payload)):
+                    raise Conflict("Probe completion disagrees with accepted evidence")
+                return
+            source_row = conn.execute("SELECT kind,revision FROM sources WHERE id=?", (row["source"],)).fetchone()
+        try:
+            vendor = VendorEvidence.model_validate(payload)
+        except ValidationError as exc:
+            raise Conflict("Invalid SDK probe evidence") from exc
+        plan = json.loads(row["plan"])
+        try:
+            source = self.source_file(plan["inputs"][0], config)
+            category, reason, evidence = classify(source_row["kind"], vendor, probe(source), tags_for_source(source))
+            self.source_file(plan["inputs"][0], config)
+        except (OSError, StorageError, MediaError) as exc:
+            with self.db.connect(write=True) as conn:
+                active = self.assignment(conn, worker, attempt, token)
+                self.fail(conn, active, str(exc) if isinstance(exc, (StorageError, MediaError)) else
+                          "Probe could not read source storage", False)
+            return
+        with self.db.connect(write=True) as conn:
+            self.assignment(conn, worker, attempt, token)
+            if not conn.execute(
+                "UPDATE sources SET classification=?,reason=?,evidence=? WHERE id=? AND revision=?",
+                (category, reason, encode(evidence), row["source"], row["revision"]),
+            ).rowcount:
+                raise Conflict("Source revision changed")
+            conn.execute("UPDATE attempts SET ended=?,state='done',progress=1,digest=? WHERE id=?",
+                         (time.time(), token_hash(encode(payload)), attempt))
+            conn.execute("UPDATE jobs SET state='done',message=? WHERE id=?", (reason, row["job"]))
+
     @staticmethod
     def fail(conn, row, message: str, transient: bool, interrupted: bool = False) -> None:
         now = time.time()
@@ -274,6 +335,8 @@ class Queue:
             "stopped": "Worker stopped during processing",
             "disk": "Worker has insufficient scratch space",
             "unsupported": "Worker SDK cannot process this media",
+            "gpu": "Worker GPU is below its configured free VRAM threshold",
+            "gpu_unavailable": "Worker GPU telemetry is unavailable",
         }
         with self.db.connect(write=True) as conn:
             row = self.assignment(conn, worker, attempt, token)
@@ -325,7 +388,7 @@ class Queue:
         root = usable_root(config.input_path)
         with self.db.connect() as conn:
             registered = conn.execute("SELECT identity,healthy FROM roots WHERE id=?", (item["root"],)).fetchone()
-        if not registered or not registered["healthy"] or registered["identity"] != file_key(root):
+        if not registered or not registered["healthy"] or registered["identity"] != root_key(root, config.input_marker):
             raise StorageError("Source storage is unhealthy")
         source = safe_path(root, item["path"])
         if not same_identity(item["identity"], identity(source)):
@@ -353,19 +416,35 @@ class Queue:
                 result = safe_path(shared, f"worker-{result.name}")
             if result.stat().st_size != row["bytes"] or file_digest(result) != row["digest"]:
                 raise StorageError("Result length or digest did not match")
+            details = {}
             if plan["action"] == "flat_copy":
                 if file_digest(source) != row["digest"]:
                     raise StorageError("Flat copy differed from the original")
-                validate_flat(result, full=plan["profile"]["full_decode"])
+                details = validate_flat(result, full=plan["profile"]["full_decode"])
             else:
                 from stitch_server.sdk import validate_stitched
-                validate_stitched(result, source, plan)
+                details = validate_stitched(result, source, plan)
             input_root, dest, stage = map(usable_root, (config.input_path, config.output_path, config.staging_path))
             validate_layout(input_root, dest, stage)
             prepared = safe_path(stage, f"publish-{row['id']}.tmp")
             if prepared.exists():
                 prepared.unlink()  # Attempt-scoped recovery from a crash before intent creation.
             copy_verified(result, prepared, row["bytes"], row["digest"])
+            digest, size = row["digest"], row["bytes"]
+            if plan["action"].startswith("stitch_"):
+                from stitch_server.sdk import repair
+                extension = Path(plan["relative"]).suffix
+                tagged = prepared.with_suffix(extension)
+                prepared.replace(tagged)
+                prepared = tagged
+                repair(prepared, source, plan)
+                with prepared.open("rb") as stream:
+                    os.fsync(stream.fileno())
+                sync_dir(prepared.parent)
+                digest, size = file_digest(prepared), prepared.stat().st_size
+                details["bytes"] = size
+                if size > plan["max_bytes"]:
+                    raise StorageError("Repaired result exceeds byte limit")
             self.source_file(plan["inputs"][0], config)
             with self.db.connect(write=True) as conn:
                 job = conn.execute("SELECT * FROM jobs WHERE id=?", (row["job"],)).fetchone()
@@ -379,9 +458,9 @@ class Queue:
                     raise StorageError("Destination is occupied")
                 conn.execute(
                     "INSERT INTO publications(source,revision,job,path,path_key,stage,digest,bytes,state,"
-                    "ownership,identity,created) VALUES (?,?,?,?,?,?,?,?,'intent','managed',?,?)",
+                    "ownership,identity,created,media_info) VALUES (?,?,?,?,?,?,?,?,'intent','managed',?,?,?)",
                     (row["source"], row["revision"], row["job"], plan["relative"], path_key(plan["relative"]),
-                     prepared.name, row["digest"], row["bytes"], file_key(prepared), time.time()),
+                     prepared.name, digest, size, file_key(prepared), time.time(), encode(details)),
                 )
                 conn.execute("UPDATE jobs SET state='publishing' WHERE id=?", (row["job"],))
                 conn.execute("UPDATE attempts SET state='publishing' WHERE id=?", (row["id"],))
@@ -406,25 +485,39 @@ class Queue:
                 final = safe_path(dest, intent["path"], make_parents=True)
             except (OSError, StorageError):
                 return  # Keep the durable intent intact during storage outages.
+            linked = False
             try:
                 if final.exists():
-                    if not prepared.exists() or not os.path.samefile(prepared, final):
+                    linked = prepared.exists() and os.path.samefile(prepared, final)
+                    if not linked:
                         raise StorageError("Destination already exists")
+                    if file_digest(final) != intent["digest"]:
+                        raise StorageError("Recovered output does not match the recorded digest")
                 else:
                     if not prepared.exists() or file_key(prepared) != intent["identity"]:
                         raise StorageError("Prepared result identity changed")
+                    if intent["job"]:
+                        job = conn.execute("SELECT plan,revision FROM jobs WHERE id=?", (intent["job"],)).fetchone()
+                        original = json.loads(job["plan"])["inputs"][0]
+                        self.source_file(original, config)
+                        revision = conn.execute("SELECT revision FROM sources WHERE id=?", (intent["source"],)).fetchone()
+                        if revision[0] != job["revision"]:
+                            raise StorageError("Input revision changed before publication")
                     os.link(prepared, final)
+                    linked = True
                 if file_key(final) != intent["identity"]:
                     raise StorageError("Published file identity disagrees with intent")
                 sync_dir(final.parent)
             except (OSError, StorageError):
-                if final.exists() and prepared.exists() and os.path.samefile(prepared, final):
-                    return  # Retry directory sync without risking a duplicate link.
+                if linked:
+                    return  # Keep the intent and both names available for reconciliation.
                 conn.execute("DELETE FROM publications WHERE id=?", (intent["id"],))
                 conn.execute("UPDATE jobs SET state='review',message='Atomic publication failed' WHERE id=?",
                              (intent["job"],))
                 conn.execute("UPDATE attempts SET state='failed',ended=? WHERE job=? AND state='publishing'",
                              (time.time(), intent["job"]))
+                if not intent["job"]:
+                    conn.execute("UPDATE sources SET disposition='pending' WHERE id=?", (intent["source"],))
                 prepared.unlink(missing_ok=True)
                 return
             conn.execute("UPDATE publications SET state='published' WHERE id=?", (intent["id"],))
