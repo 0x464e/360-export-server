@@ -1,29 +1,11 @@
 import json
 import os
 import socket
-import subprocess
-import sys
-from contextlib import contextmanager
 
 import httpx
 import pytest
-from conftest import put_clip, wait_for
+from conftest import process, put_clip, wait_for
 from test_import import HEADERS, setup, sign_in
-
-
-@contextmanager
-def process(args, env):
-    proc = subprocess.Popen([sys.executable, "-m", "stitch_server", *args], env=env)
-    try:
-        yield proc
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(14)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
 
 
 @pytest.mark.parametrize(("local", "input_shared", "output_shared"), [(True, True, True), (False, False, False),
@@ -34,8 +16,8 @@ def test_separate_worker_process(paths, clip, local, input_shared, output_shared
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    env = {**os.environ, "STITCH_STATE": str(paths["state"])}
-    env.pop("STITCH_SDK_HELPER", None)
+    env = {**os.environ, "EXPORT360_STATE": str(paths["state"])}
+    env.pop("EXPORT360_SDK_HELPER", None)
 
     def alive(client):
         try:
@@ -63,15 +45,37 @@ def test_separate_worker_process(paths, clip, local, input_shared, output_shared
             **({"staging": str(paths["shared"])} if output_shared else {}),
         }))
         with process(["worker", "--controller", url, "--id", workers["id"], "--mappings", str(mappings),
-                      "--scratch", str(paths["state"] / "worker")], {**env, "STITCH_WORKER_TOKEN": workers["token"]}):
+                      "--scratch", str(paths["state"] / "worker")], {**env, "EXPORT360_WORKER_TOKEN": workers["token"]}):
             history = wait_for(lambda: client.get("/api/jobs").json(),
                                lambda data: data["items"][0]["state"] in {"done", "review"})
             assert history["items"][0]["state"] == "done", history
             assert history["items"][0]["worker_name"] == "Desktop"
             assert history["items"][0]["id"] == job_id
             assert (paths["output"] / "remote/clip.mp4").read_bytes() == clip.read_bytes()
-        from stitch_server.db import Database
+        from export_server.db import Database
         with Database(paths["state"] / "catalog.sqlite").connect() as conn:
             route = json.loads(conn.execute("SELECT route FROM attempts").fetchone()[0])
         assert route == {"source": "shared" if input_shared else "transfer",
                          "result": "shared" if output_shared else "transfer"}
+
+
+def test_controller_without_local_worker_rejects_local_pinning(paths, clip, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from export_server.app import create_app
+
+    monkeypatch.setenv("EXPORT360_LOCAL_WORKER", "false")
+    put_clip(clip, paths["input"], "remote/clip.mp4")
+    with TestClient(create_app(paths["state"])) as client:
+        sign_in(client, paths["state"])
+        setup(client, paths)
+        assert not client.get("/api/workers").json()
+        assert client.get("/api/settings").json()["values"]["default_worker"] == "any"
+        source = client.get("/api/sources").json()["items"][0]
+        body = {"ids": [source["id"]], "target": "local", "confirm_flat": True}
+        response = client.post("/api/jobs", headers=HEADERS, json=body)
+        assert response.status_code == 409
+        job, = client.post("/api/jobs", headers=HEADERS, json={**body, "target": "any"}).json()["jobs"]
+        response = client.post("/api/jobs/control", headers=HEADERS,
+                               json={"ids": [job], "target": "local", "action": "retarget"})
+        assert response.status_code == 409

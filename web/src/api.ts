@@ -104,7 +104,7 @@ export class ApiError extends Error {
 
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const multipart = body instanceof FormData
-  const headers: Record<string, string> = { 'X-Stitch-Request': '1' }
+  const headers: Record<string, string> = { 'X-Export360-Request': '1' }
   if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json'
   const response = await fetch('/api' + path, {
     method,

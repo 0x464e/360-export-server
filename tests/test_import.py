@@ -1,9 +1,9 @@
 from conftest import put_clip, wait_for
 from fastapi.testclient import TestClient
 
-from stitch_server.app import create_app
+from export_server.app import create_app
 
-HEADERS = {"X-Stitch-Request": "1"}
+HEADERS = {"X-Export360-Request": "1"}
 
 
 def sign_in(client, state):

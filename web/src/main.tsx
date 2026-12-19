@@ -15,7 +15,7 @@ type Removal = { token: string; outputs: { path: string }[] }
 
 function Brand() {
   return <div className="brand"><div className="brand-mark" aria-hidden="true"><i /><i /></div>
-    <div>Insta360<span>Stitch Server</span></div></div>
+    <div>360-export-server</div></div>
 }
 
 function SignIn({ done }: { done: () => void }) {

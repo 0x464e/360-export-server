@@ -18,14 +18,13 @@ from filelock import FileLock
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
-from stitch_server.catalog import scan, source_view
-from stitch_server.config import Profile, Settings, external_settings
-from stitch_server.db import Database, set_setting, setting
-from stitch_server.queue import ONLINE, Conflict, Queue, output_path, transfer_route
-from stitch_server.storage import CHUNK, StorageError, reserve, usable_root
-from stitch_server.worker import Capabilities, local_once
+from export_server.catalog import scan, source_view
+from export_server.config import WORKER_AVAILABLE, Profile, Settings, external_settings
+from export_server.db import Database, set_setting, setting
+from export_server.queue import ONLINE, Capabilities, Conflict, Queue, output_path, transfer_route
+from export_server.storage import CHUNK, StorageError, reserve, usable_root
 
-logger = logging.getLogger("stitch.controller")
+logger = logging.getLogger("export360.controller")
 IDS = Annotated[list[int], Field(min_length=1, max_length=500)]
 DIGEST = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
@@ -133,12 +132,14 @@ class Controller:
         config = self.settings()
         if self.last_scan == 0 or time.monotonic() - self.last_scan >= config.scan_seconds:
             self.scan()
-        from stitch_server.operations import schedule
+        from export_server.operations import schedule
         schedule(self, config)
 
     def local_tick(self) -> None:
         config = self.settings()
         if config.local_worker and not self.draining.is_set():
+            from export_server.worker import local_once
+
             local_once(self.queue, config, self.stop)
 
     def publish_tick(self) -> None:
@@ -157,7 +158,7 @@ class Controller:
         self.queue.expire()
         if self.shutdown_requested.is_set() and self.active_count() == 0:
             self.shutdown_ready.set()
-        from stitch_server.operations import maintenance
+        from export_server.operations import maintenance
         maintenance(self)
 
 
@@ -175,11 +176,11 @@ Token = Annotated[str, Header(alias="X-Attempt-Token")]
 
 
 def create_app(state_dir: Path | None = None) -> FastAPI:
-    state = (state_dir or Path(os.environ.get("STITCH_STATE", "state"))).resolve()
+    state = (state_dir or Path(os.environ.get("EXPORT360_STATE", "state"))).resolve()
     state.mkdir(parents=True, mode=0o700, exist_ok=True)
-    password = os.environ.get("STITCH_ADMIN_PASSWORD") or secret_file(state, "admin-password")
+    password = os.environ.get("EXPORT360_ADMIN_PASSWORD") or secret_file(state, "admin-password")
     session_secret = secret_file(state, "session-key")
-    secure_cookie = os.environ.get("STITCH_SECURE_COOKIE", "false").lower() in {"1", "true"}
+    secure_cookie = os.environ.get("EXPORT360_SECURE_COOKIE", "false").lower() in {"1", "true"}
     controller: Controller
     failures: dict[str, tuple[int, float]] = {}
     login_lock = Lock()
@@ -192,9 +193,11 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
             starting_app.state.controller = controller
             threads = [
                 Thread(target=controller.loop, args=(task, delay), daemon=True)
-                for task, delay in [(controller.catalog_tick, 2), (controller.local_tick, 0.5),
-                                    (controller.publish_tick, 0.5), (controller.maintenance, 2)]
+                for task, delay in [(controller.catalog_tick, 2), (controller.publish_tick, 0.5),
+                                    (controller.maintenance, 2)]
             ]
+            if WORKER_AVAILABLE:
+                threads.append(Thread(target=controller.loop, args=(controller.local_tick,), daemon=True))
             for thread in threads:
                 thread.start()
             try:
@@ -211,7 +214,7 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
                 for thread in threads:
                     await asyncio.to_thread(thread.join, 4)
 
-    app = FastAPI(title="Insta360 Stitch Server", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="360-export-server", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(SessionMiddleware, secret_key=session_secret, same_site="strict", max_age=12 * 3600,
                        https_only=secure_cookie)
 
@@ -243,7 +246,7 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
             csrf(request)
 
     def csrf(request: Request) -> None:
-        if request.headers.get("X-Stitch-Request") != "1":
+        if request.headers.get("X-Export360-Request") != "1":
             raise HTTPException(403, "Same-origin request header required")
         if request.headers.get("Sec-Fetch-Site") not in {None, "same-origin", "none"}:
             raise HTTPException(403, "Cross-origin changes are forbidden")
@@ -317,7 +320,7 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
 
     @app.put("/api/settings", dependencies=authorize)
     def put_settings(values: Settings):
-        from stitch_server.operations import save_settings
+        from export_server.operations import save_settings
         save_settings(controller, values)
         return get_settings()
 
@@ -416,7 +419,8 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
 
     @app.post("/api/jobs/control", dependencies=authorize)
     def job_control(payload: JobControl):
-        return {"changed": controller.queue.control_jobs(payload.ids, payload.action, payload.target)}
+        return {"changed": controller.queue.control_jobs(payload.ids, payload.action, payload.target,
+                                                         local_enabled=controller.settings().local_worker)}
 
     @app.post("/api/queue/{mode}", dependencies=authorize)
     def queue_mode(mode: Literal["running", "paused", "draining"]):
@@ -445,6 +449,7 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
                 "(SELECT job FROM attempts WHERE worker=w.id AND state IN ('running','validating','publishing') "
                 "ORDER BY started DESC LIMIT 1) current_job FROM workers w ORDER BY name"
             )
+            if local_enabled or row["id"] != "local"
         ]
 
     @app.get("/api/workers", dependencies=authorize)
@@ -479,7 +484,7 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
         if len(caps.actions) > 8 or len(caps.roots) > 20 or any(len(root) > 48 for root in caps.roots):
             raise HTTPException(422, "Invalid worker capability limits")
         for _ in range(10):
-            if controller.draining.is_set():
+            if controller.draining.is_set() or controller.shutdown_requested.is_set():
                 break
             job = await asyncio.to_thread(controller.queue.claim, worker, caps.model_dump(), controller.settings())
             if job:
@@ -602,14 +607,14 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
     def metrics():
         with controller.db.connect() as conn:
             rows = conn.execute("SELECT state,count(*) AS count FROM jobs GROUP BY state").fetchall()
-        return PlainTextResponse("# TYPE stitch_jobs gauge\n" + "".join(
-            f'stitch_jobs{{state="{row["state"]}"}} {row["count"]}\n' for row in rows
+        return PlainTextResponse("# TYPE export360_jobs gauge\n" + "".join(
+            f'export360_jobs{{state="{row["state"]}"}} {row["count"]}\n' for row in rows
         ))
 
-    from stitch_server.operations import install_routes
+    from export_server.operations import install_routes
     install_routes(app, lambda: controller, authorize)
 
-    web = Path(os.environ.get("STITCH_WEB", "web/dist")).resolve()
+    web = Path(os.environ.get("EXPORT360_WEB", "web/dist")).resolve()
 
     @app.get("/{path:path}")
     def static(path: str):
@@ -621,6 +626,6 @@ def create_app(state_dir: Path | None = None) -> FastAPI:
         index = web / "index.html"
         if index.is_file():
             return FileResponse(index)
-        return PlainTextResponse("Insta360 Stitch Server UI is unavailable. Build web/ first.", status_code=503)
+        return PlainTextResponse("360-export-server UI is unavailable. Build web/ first.", status_code=503)
 
     return app

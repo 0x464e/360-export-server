@@ -43,7 +43,6 @@ label > input:not([type="checkbox"]), label > select { max-width: 100%; }
 .shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; }
 .sidebar { position: sticky; top: 0; height: 100vh; border-right: 1px solid #273244; background: #131a27; display: flex; flex-direction: column; padding: 28px 17px 18px; }
 .brand { display: flex; align-items: center; gap: .75rem; font-size: 1.17rem; letter-spacing: -.045em; font-weight: 760; }
-.brand span { display: block; color: var(--muted); font-size: .79rem; letter-spacing: .01em; font-weight: 560; }
 .brand-mark { width: 39px; height: 39px; position: relative; border-radius: 10px; background: var(--accent); display: grid; place-items: center; flex-shrink: 0; }
 .brand-mark i { width: 21px; height: 14px; border: 2px solid #112e2c; border-radius: 50%; position: absolute; transform: rotate(38deg); }
 .brand-mark i + i { transform: rotate(-38deg); }

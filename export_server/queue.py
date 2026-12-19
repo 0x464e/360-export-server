@@ -8,11 +8,13 @@ import time
 import uuid
 from pathlib import Path
 
-from stitch_server.catalog import PROBE_VERSION, source_view
-from stitch_server.config import Profile, Settings
-from stitch_server.db import Database, encode, setting
-from stitch_server.media import MediaError, probe, validate_flat
-from stitch_server.storage import (
+from pydantic import BaseModel
+
+from export_server.catalog import PROBE_VERSION, source_view
+from export_server.config import Profile, Settings
+from export_server.db import Database, encode, setting
+from export_server.media import MediaError, probe, validate_flat
+from export_server.storage import (
     StorageError,
     copy_verified,
     file_digest,
@@ -32,6 +34,21 @@ LEASE = 45
 ONLINE = 30
 MAX_ATTEMPTS = 3
 ACTIVE = ("queued", "running", "validating", "publishing")
+
+
+class Capabilities(BaseModel):
+    protocol: int = VERSION
+    actions: list[str]
+    roots: list[str]
+    transfer: bool = True
+    max_bytes: int
+    scratch_free: int
+    sdk: str | None = None
+    cameras: list[str] = []
+    bit_depths: list[int] = []
+    stitch_modes: list[str] = []
+    flowstate: bool = False
+    local: bool = False
 
 
 class Conflict(ValueError):
@@ -103,7 +120,9 @@ class Queue:
         return bool(row and row[0] and hmac.compare_digest(row[0], token_hash(token)))
 
     @staticmethod
-    def target_exists(conn, target: str) -> None:
+    def target_exists(conn, target: str, *, local_enabled: bool) -> None:
+        if target == "local" and not local_enabled:
+            raise Conflict("Local worker is disabled")
         if target not in ("any", "local") and not conn.execute(
             "SELECT 1 FROM workers WHERE id=? AND secret_hash IS NOT NULL", (target,)
         ).fetchone():
@@ -130,7 +149,7 @@ class Queue:
         with self.db.connect(write=True) as conn:
             if not setting(conn, "configured", False):
                 raise Conflict("Complete setup before queueing work")
-            self.target_exists(conn, target)
+            self.target_exists(conn, target, local_enabled=config.local_worker)
             root = conn.execute("SELECT healthy FROM roots WHERE id=?", (config.storage_id,)).fetchone()
             for source_id in dict.fromkeys(ids):
                 try:
@@ -168,7 +187,7 @@ class Queue:
                         "evidence": json.loads(source["evidence"]) if source["evidence"] else None,
                     }
                     if selected_action.startswith("stitch_"):
-                        from stitch_server.sdk import stitch_plan
+                        from export_server.sdk import stitch_plan
                         plan["render"] = stitch_plan(plan["evidence"], profile or config.profile)
                     if plan["inputs"][0]["identity"]["size"] > config.max_bytes:
                         raise Conflict("Source exceeds the configured byte limit")
@@ -293,7 +312,7 @@ class Queue:
     def complete_probe(self, worker: str, attempt: str, token: str, payload: dict, config: Settings) -> None:
         from pydantic import ValidationError
 
-        from stitch_server.sdk import VendorEvidence, classify, tags_for_source
+        from export_server.sdk import VendorEvidence, classify, tags_for_source
 
         with self.db.connect() as conn:
             row = self.assignment(conn, worker, attempt, token, allow_done=True)
@@ -361,12 +380,12 @@ class Queue:
             for row in conn.execute("SELECT * FROM attempts WHERE state='running' AND lease<?", (time.time(),)):
                 self.fail(conn, row, "Worker lease expired", True, True)
 
-    def control_jobs(self, ids: list[int], action: str, target: str | None) -> int:
+    def control_jobs(self, ids: list[int], action: str, target: str | None, *, local_enabled: bool = True) -> int:
         now = time.time()
         changed = 0
         with self.db.connect(write=True) as conn:
             if target:
-                self.target_exists(conn, target)
+                self.target_exists(conn, target, local_enabled=local_enabled)
             for job_id in set(ids):
                 row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
                 if not row:
@@ -440,7 +459,7 @@ class Queue:
                     raise StorageError("Flat copy differed from the original")
                 details = validate_flat(result, full=plan["profile"]["full_decode"])
             else:
-                from stitch_server.sdk import validate_stitched
+                from export_server.sdk import validate_stitched
                 details = validate_stitched(result, source, plan)
             input_root, dest, stage = map(usable_root, (config.input_path, config.output_path, config.staging_path))
             validate_layout(input_root, dest, stage)
@@ -450,7 +469,7 @@ class Queue:
             copy_verified(result, prepared, row["bytes"], row["digest"])
             digest, size = row["digest"], row["bytes"]
             if plan["action"].startswith("stitch_"):
-                from stitch_server.sdk import repair
+                from export_server.sdk import repair
                 extension = Path(plan["relative"]).suffix
                 tagged = prepared.with_suffix(extension)
                 prepared.replace(tagged)

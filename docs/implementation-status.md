@@ -6,7 +6,19 @@
 - Static checks: `uv run ruff check` and `uv run pyright`.
 - Web: `npm ci --prefix web && npm run build --prefix web`.
 - Browser: `npx --prefix web playwright install chromium` then `npm test --prefix web`.
-- Compose fixture: `uv run python tests/compose_smoke.py` on a Linux host with local Docker, FFmpeg and writable temporary storage for container UID 1000. Add `--sdk-runtime /path/to/private-runtime` on a GPU host to check the Compose worker can load the SDK.
+- Compose fixture: build the images with the [local build instructions](building.md), then run `uv run --locked python tests/compose_smoke.py` to check the slim controller. On a Linux NVIDIA host, run the same command with `--full --fixture /private/authorized-fixture.insp` to check a bundled SDK export and restart. The test host needs Docker, FFmpeg and temporary storage writable by container UID 1000.
+
+## Packaged artifacts
+
+The project is named `360-export-server`. The app code is MIT-licensed, and the packaged dependencies carry separate notices. Both Linux images and the portable Windows x64 ZIP were built locally. The artifact build commands are separate from release automation.
+
+| Artifact | Verified behavior |
+| --- | --- |
+| Slim Debian Bookworm controller | Built without the SDK, models, bridge, or worker execution modules. The CLI exposes controller and diagnostics modes. The controller rejects local job targets, accepts authenticated external workers, validates incoming media, and preserves its publication across Compose restart. |
+| Full Ubuntu 22.04 Linux x64 image | Compiled the bridge from source against the private Media SDK 3.2.0 and InsMetaDataSDK 2.0.2 inputs. The bundled bridge reports SDK 3.2.0. On WSL Linux with an RTX 5090, GPU-enabled Compose probed and published P6 with full decode and retained the publication across restart. The same image also ran in standalone worker mode and returned a synthetic flat MP4 to the slim controller. |
+| Portable Windows x64 ZIP | Built the bridge with MSVC 14.52 and packaged the SDK 3.2.0, metadata SDK 2.0.2, models, embedded Python 3.14.4, locked worker dependencies and media tools. The worker ran on native Windows with an RTX 5090 from an extracted directory containing spaces and a PATH limited to Windows system directories. It saved Windows-protected enrollment, streamed P6 and V6 to the slim controller for validated publication, drained cleanly, and processed a synthetic flat import after restart with saved enrollment. |
+
+The packaged run passed 37 Linux Python tests and 10 targeted native Windows tests. The Linux suite skipped the Windows data-protection test and the opt-in source SDK test. Ruff, Pyright, the production web build and the Chromium workflow passed. The two Linux images were approximately 714 MB and 5.5 GB on disk. The Windows ZIP was approximately 1.11 GB.
 
 ## Evidence
 
@@ -34,7 +46,7 @@ The C++17 bridge was built with GCC 11 against Media SDK 3.2.0 and InsMetaDataSD
 - All five bridge and published exports passed independent full decode. Video geometry, exact cadence, frame counts, color metadata, audio layout and both spherical markers matched the earlier vendor CLI exports. AAC packet hashes matched. The HEVC and JPEG coded streams differed.
 - Real video callbacks reached 100%. The invalid render produced a failed completion with no output. The app retained only the five validated publications, verified capture time, GPS and panorama metadata, and preserved encoded media through publication. Both photos were rerun after fixing preservation of their original EXIF manufacturer.
 - Real Bullet Time, PureVideo, ordinary 119.88/59.94 fps, and timelapse controls remained in Review and were refused for stitching.
-- The unmodified Bookworm image could not load the mounted vendor libraries, including `libtiff.so.5`. The GPU override selects Ubuntu 22.04. The default CPU/remote-only image remains Bookworm. The vendor bundle stays a read-only mount outside the build context.
+- The earlier Bookworm image could not load the vendor libraries, including `libtiff.so.5`. The successful tests used Ubuntu 22.04 with a read-only SDK mount. The current full image bundles the tested SDK for Ubuntu 22.04.
 - A healthy rescan and Compose recreation preserved the five exports and their catalog state without duplicate publications. Private evidence and retained exports are referenced by the optional local development notes.
 
 ## Manual playback and quality observations
@@ -66,6 +78,7 @@ The x64 C++17 bridge was built with MSVC 14.52 against Windows Media SDK 3.2.0 a
 
 ## Remaining checkpoints
 
+- GitHub Actions artifact publishing and release distribution are separate from the verified local builds.
 - High-frame-rate playback timing, PureVideo and other special modes need separate validation before expanding support.
 - Live Immich scanning, multi-GiB transfers and network storage publication semantics need deployment testing. A dedicated read-only SMB identity and direct read-only bind mount for the controller still need a scoped TrueNAS deployment test.
 - Split-lens, brackets and other ambiguous source groups remain review cases. Browser preview, visual seam scoring, per-GPU routing and encode checkpointing are beyond this implementation.

@@ -4,11 +4,11 @@ from urllib.parse import urlparse
 
 import httpx
 
-from stitch_server.db import Database
+from export_server.db import Database
 
 
 def notify(db: Database, transport: httpx.BaseTransport | None = None) -> None:
-    url = os.environ.get("STITCH_NOTIFICATION_URL", "")
+    url = os.environ.get("EXPORT360_NOTIFICATION_URL", "")
     endpoint = urlparse(url)
     loopback = endpoint.scheme == "http" and endpoint.hostname in {"127.0.0.1", "::1", "localhost"}
     if not (loopback or endpoint.scheme == "https") or not endpoint.hostname or endpoint.username or endpoint.password:
@@ -31,7 +31,7 @@ def notify(db: Database, transport: httpx.BaseTransport | None = None) -> None:
             "SELECT state,count(*) total FROM jobs WHERE batch=? GROUP BY state", (batch,),
         )}
     header = {"Idempotency-Key": batch}
-    if token := os.environ.get("STITCH_NOTIFICATION_TOKEN"):
+    if token := os.environ.get("EXPORT360_NOTIFICATION_TOKEN"):
         header["Authorization"] = "Bearer " + token
     delivered = False
     try:

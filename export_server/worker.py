@@ -1,7 +1,9 @@
 import hashlib
+import json
 import logging
 import os
 import re
+import signal
 import tempfile
 import time
 from contextlib import suppress
@@ -10,32 +12,46 @@ from threading import Event
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import BaseModel
 
-from stitch_server.executor import ExecutionError, Heartbeat, execute
-from stitch_server.queue import VERSION, Conflict
-from stitch_server.storage import CHUNK, StorageError, reserve, safe_path, usable_root
+from export_server.executor import ExecutionError, Heartbeat, execute
+from export_server.queue import VERSION, Capabilities, Conflict
+from export_server.storage import CHUNK, StorageError, reserve, safe_path, usable_root
 
-logger = logging.getLogger("stitch.worker")
+logger = logging.getLogger("export360.worker")
+
+DEFAULT_MAX_BYTES = 256 * 1024**3
 
 
-class Capabilities(BaseModel):
-    protocol: int = VERSION
-    actions: list[str]
-    roots: list[str]
-    transfer: bool = True
-    max_bytes: int
-    scratch_free: int
-    sdk: str | None = None
-    cameras: list[str] = []
-    bit_depths: list[int] = []
-    stitch_modes: list[str] = []
-    flowstate: bool = False
-    local: bool = False
+def worker_endpoint(base: str, worker_id: str) -> str:
+    url = urlparse(base)
+    if url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")):
+        raise ValueError("Worker requires HTTPS for a network controller")
+    if (not url.hostname or url.username or url.password or url.query or url.fragment
+            or not re.fullmatch(r"[a-f0-9]{32}", worker_id)):
+        raise ValueError("Invalid controller URL or worker ID")
+    return base.rstrip("/") + f"/api/worker/{worker_id}/"
+
+
+def run_worker(controller: str, worker_id: str, token: str, scratch: Path, mappings: Path | None,
+               max_bytes: int = DEFAULT_MAX_BYTES) -> None:
+    roots = json.loads(mappings.read_text(encoding="utf-8-sig")) if mappings else {}
+    if not isinstance(roots, dict) or not all(isinstance(value, str) for value in roots.values()):
+        raise ValueError("Mappings must be a JSON object of storage IDs and paths")
+    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stop, drain = Event(), Event()
+
+    def shutdown(_signum, _frame):
+        if drain.is_set():
+            stop.set()
+        drain.set()
+
+    signal.signal(signal.SIGINT, shutdown)
+    signal.signal(signal.SIGTERM, shutdown)
+    Remote(controller, worker_id, token, roots, scratch, stop, max_bytes).run(drain)
 
 
 def helper_path() -> Path | None:
-    value = os.environ.get("STITCH_SDK_HELPER")
+    value = os.environ.get("EXPORT360_SDK_HELPER")
     if value and Path(value).is_file():
         return Path(value).resolve()
     return None
@@ -54,7 +70,7 @@ def capabilities(roots: dict, scratch: Path, limit: int, local: bool = False) ->
     version = None
     model_files = False
     if helper:
-        from stitch_server.sdk import helper_version, models_path
+        from export_server.sdk_worker import helper_version, models_path
         version = helper_version(helper)
         if version:
             actions += ["probe", "stitch_video", "stitch_photo"]
@@ -84,7 +100,7 @@ def local_once(queue, config, stop: Event) -> bool:
         source = queue.source_file(job["inputs"][0], config)
         path = queue.result_file(job["attempt"], job)
         if job["action"] == "probe":
-            from stitch_server.sdk import probe_on_worker
+            from export_server.sdk_worker import probe_on_worker
             evidence = probe_on_worker(helper_path(), source, job["inputs"][0]["identity"], pulse, stop, shared=True)
             queue.complete_probe("local", job["attempt"], job["token"], evidence, config)
         else:
@@ -101,12 +117,7 @@ def local_once(queue, config, stop: Event) -> bool:
 class Remote:
     def __init__(self, base: str, worker_id: str, token: str, roots: dict[str, str], scratch: Path,
                  stop: Event, limit: int):
-        url = urlparse(base)
-        if url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")):
-            raise ValueError("Worker requires HTTPS for a network controller")
-        if url.username or url.password or not re.fullmatch(r"[a-f0-9]{32}", worker_id):
-            raise ValueError("Invalid worker endpoint or ID")
-        self.client = httpx.Client(base_url=base.rstrip("/") + f"/api/worker/{worker_id}/",
+        self.client = httpx.Client(base_url=worker_endpoint(base, worker_id),
                                    headers={"Authorization": f"Bearer {token}"}, timeout=35)
         self.roots = roots
         self.scratch = scratch
@@ -198,7 +209,7 @@ class Remote:
                     source = temp / ("input" + Path(item["path"]).suffix)
                     self.download(prefix, source, item["identity"]["size"], headers, pulse)
                 if job["action"] == "probe":
-                    from stitch_server.sdk import probe_on_worker
+                    from export_server.sdk_worker import probe_on_worker
                     evidence = probe_on_worker(helper_path(), source, item["identity"], pulse, self.stop, shared=shared_input)
                     self.request("POST", f"{prefix}/probe", headers=headers, json=evidence)
                     return
@@ -207,7 +218,7 @@ class Remote:
                 result = temp / ("result" + suffix)
                 digest, length = execute(job, source, result, pulse, self.stop, helper_path(), compare_mtime=shared_input)
                 if shared_staging:
-                    from stitch_server.storage import copy_verified
+                    from export_server.storage import copy_verified
                     shared = usable_root(self.roots[job["staging"]])
                     copy_verified(result, safe_path(shared, f"worker-{job['attempt']}{suffix}"), length, digest,
                                   lambda: pulse(0.98))
@@ -238,7 +249,7 @@ class Remote:
                 except httpx.HTTPStatusError as exc:
                     logger.error("controller_rejected_worker status=%s", exc.response.status_code)
                     if exc.response.status_code in {401, 403, 422}:
-                        break
+                        raise ValueError("The controller rejected this worker. Check its enrollment and controller URL.") from None
                     self.stop.wait(2)
                 except (httpx.TransportError, Conflict):
                     logger.info("controller_unavailable")

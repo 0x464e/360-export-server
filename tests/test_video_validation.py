@@ -5,9 +5,9 @@ import subprocess
 
 import pytest
 
-from stitch_server.config import Profile
-from stitch_server.media import duration, frame_rate, probe, spherical, streams
-from stitch_server.sdk import COLOR_KEYS, coded_digest, exif, repair, stitch_plan, validate_stitched
+from export_server.config import Profile
+from export_server.media import duration, frame_rate, probe, spherical, streams
+from export_server.sdk import COLOR_KEYS, coded_digest, exif, repair, stitch_plan, validate_stitched
 
 
 def box(kind: bytes, payload: bytes) -> bytes:

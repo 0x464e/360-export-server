@@ -1,5 +1,4 @@
-ARG STITCH_RUNTIME=bookworm
-
+# syntax=docker/dockerfile:1
 FROM node:24-bookworm-slim AS web
 WORKDIR /build
 COPY web/package.json web/package-lock.json ./
@@ -8,30 +7,78 @@ COPY web/index.html web/tsconfig.json web/vite.config.ts ./
 COPY web/src/ ./src/
 RUN npm run build
 
-FROM python:3.12-slim-bookworm AS bookworm
+FROM ubuntu:22.04 AS dependencies
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /usr/local/bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_PREFERENCE=only-managed
+WORKDIR /build
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project --python 3.12
 
-# Media SDK 3.2.0 has Ubuntu 22.04 dependencies, including the libtiff.so.5 ABI.
-FROM ubuntu:22.04 AS jammy
-ENV UV_PYTHON_INSTALL_DIR=/opt/python
+FROM ubuntu:22.04 AS sdk-system
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libegl1 libgl1 libglfw3 libvulkan1 libtiff5 libjpeg-turbo8 libpng16-16 \
     libgtk-3-0 libdc1394-25 libopenblas0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-FROM ${STITCH_RUNTIME} AS app
-COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /usr/local/bin/uv
-ENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONUNBUFFERED=1 STITCH_STATE=/state STITCH_WEB=/app/web/dist
+FROM sdk-system AS sdk-build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make \
+    && rm -rf /var/lib/apt/lists/*
+COPY native/ /build/native/
+RUN --mount=type=bind,from=media_sdk,target=/media \
+    --mount=type=bind,from=metadata_sdk,target=/metadata \
+    set -eux; \
+    dpkg-deb --extract /media/MediaSDK-3.2.0-linux-amd64.deb /tmp/sdk; \
+    vendor=/tmp/sdk/opt/MediaSDK-3.2.0-linux; \
+    runtime=/opt/360-export-server/sdk; \
+    mkdir -p "$runtime/lib"; \
+    cp -a "$vendor"/lib/*.so* "$runtime/lib/"; \
+    cp -a "$vendor/lib/models" "$runtime/"; \
+    install -m 0644 /metadata/lib/libInsMetaDataSDK.so "$runtime/lib/"; \
+    cmake -S /build/native -B /build/bridge -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_RPATH=ON \
+        -DMEDIA_HEADERS=/media/include -DMEDIA_LIBRARY="$runtime/lib/libMediaSDK.so" \
+        -DMETADATA_SDK_ROOT=/metadata; \
+    cmake --build /build/bridge --parallel 2; \
+    install -m 0755 /build/bridge/stitch-sdk-bridge "$runtime/bridge"; \
+    rm -rf /tmp/sdk
+COPY --chmod=0755 deploy/bridge-linux.sh /opt/360-export-server/sdk/stitch-sdk-bridge
+
+FROM scratch AS application
+COPY --from=web /build/dist /app/web/dist/
+COPY --from=dependencies /opt/python/ /opt/python/
+COPY --from=dependencies /opt/venv/ /opt/venv/
+COPY LICENSE THIRD_PARTY_NOTICES.md /app/
+
+FROM sdk-system AS full
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libimage-exiftool-perl ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 1000 --create-home stitch \
-    && install -d -o stitch -g stitch -m 700 /state
+    && useradd --uid 1000 --create-home exporter \
+    && install -d -o exporter -g exporter -m 700 /state /scratch
+COPY --from=application / /
+COPY export_server/*.py /app/export_server/
+COPY export_server/migrations/*.sql /app/export_server/migrations/
+COPY --from=sdk-build /opt/360-export-server/sdk/ /opt/360-export-server/sdk/
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 EXPORT360_STATE=/state EXPORT360_WEB=/app/web/dist \
+    EXPORT360_WORKER_SCRATCH=/scratch \
+    EXPORT360_SDK_HELPER=/opt/360-export-server/sdk/stitch-sdk-bridge EXPORT360_SDK_MODELS=/opt/360-export-server/sdk/models
 WORKDIR /app
-COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --no-install-project --python 3.12
-COPY stitch_server/*.py ./stitch_server/
-COPY stitch_server/migrations/*.sql ./stitch_server/migrations/
-COPY --from=web /build/dist ./web/dist/
-USER stitch
+USER exporter
 EXPOSE 8000
-ENTRYPOINT ["/opt/venv/bin/python", "-m", "stitch_server"]
+ENTRYPOINT ["/opt/venv/bin/python", "-m", "export_server"]
+CMD ["controller", "--host", "0.0.0.0"]
+
+FROM debian:bookworm-slim AS controller
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libimage-exiftool-perl ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --create-home exporter \
+    && install -d -o exporter -g exporter -m 700 /state
+COPY --from=application / /
+COPY export_server/__init__.py export_server/__main__.py export_server/app.py export_server/catalog.py \
+    export_server/config.py export_server/db.py export_server/media.py export_server/notifications.py \
+    export_server/operations.py export_server/queue.py export_server/sdk.py export_server/storage.py /app/export_server/
+COPY export_server/migrations/*.sql /app/export_server/migrations/
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 EXPORT360_STATE=/state EXPORT360_WEB=/app/web/dist
+WORKDIR /app
+USER exporter
+EXPOSE 8000
+ENTRYPOINT ["/opt/venv/bin/python", "-m", "export_server"]
 CMD ["controller", "--host", "0.0.0.0"]

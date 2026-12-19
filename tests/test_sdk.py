@@ -8,23 +8,21 @@ import pytest
 from conftest import wait_for
 from test_import import HEADERS, setup, sign_in
 
-from stitch_server.config import Profile
-from stitch_server.executor import ExecutionError
-from stitch_server.media import probe
-from stitch_server.sdk import (
+from export_server.config import Profile
+from export_server.executor import ExecutionError
+from export_server.media import probe
+from export_server.sdk import (
     VendorEvidence,
     capture_info,
     classify,
     exif,
-    helper_version,
-    probe_on_worker,
-    render,
     repair,
     stitch_plan,
     tags_for_source,
     validate_stitched,
 )
-from stitch_server.storage import identity
+from export_server.sdk_worker import helper_version, probe_on_worker, render
+from export_server.storage import identity
 
 
 def vendor(**updates):
@@ -103,7 +101,7 @@ def test_photo_probe_and_render_in_real_job_path(paths, monkeypatch):
         pytest.skip("ExifTool is needed for the synthetic JPEG metadata round trip")
     from fastapi.testclient import TestClient
 
-    from stitch_server.app import create_app
+    from export_server.app import create_app
 
     source = paths["input"] / "sample.insp"
     original = paths["state"] / "fixture.jpg"
@@ -136,7 +134,7 @@ if op == "photo":
 Path(reply).write_text(json.dumps(payload))
 """)
     helper.chmod(0o700)
-    monkeypatch.setenv("STITCH_SDK_HELPER", str(helper))
+    monkeypatch.setenv("EXPORT360_SDK_HELPER", str(helper))
     with TestClient(create_app(paths["state"])) as client:
         sign_in(client, paths["state"])
         setup(client, paths)
@@ -163,9 +161,9 @@ Path(reply).write_text(json.dumps(payload))
 
 
 def test_opt_in_real_sdk_smoke(tmp_path):
-    raw_source, raw_helper = os.environ.get("STITCH_SMOKE_SOURCE"), os.environ.get("STITCH_SDK_HELPER")
+    raw_source, raw_helper = os.environ.get("EXPORT360_SMOKE_SOURCE"), os.environ.get("EXPORT360_SDK_HELPER")
     if not raw_source or not raw_helper:
-        pytest.skip("Set STITCH_SMOKE_SOURCE and STITCH_SDK_HELPER for an authorized isolated fixture")
+        pytest.skip("Set EXPORT360_SMOKE_SOURCE and EXPORT360_SDK_HELPER for an authorized isolated fixture")
     source, helper = Path(raw_source).resolve(strict=True), Path(raw_helper).resolve(strict=True)
     assert source.suffix.lower() in {".insp", ".insv"}
     vendor_data = probe_on_worker(helper, source, identity(source), lambda _: None, Event(), shared=True)
@@ -183,8 +181,8 @@ def test_opt_in_real_sdk_smoke(tmp_path):
 
 
 def test_worker_runs_sdk_probe_when_metadata_tools_reject_input(tmp_path, monkeypatch):
-    from stitch_server import sdk
-    from stitch_server.media import MediaError
+    from export_server import sdk_worker
+    from export_server.media import MediaError
 
     source = tmp_path / "invalid.insv"
     source.write_bytes(b"synthetic invalid input")
@@ -199,17 +197,17 @@ def test_worker_runs_sdk_probe_when_metadata_tools_reject_input(tmp_path, monkey
         assert args[5:] == ["0", "0"]
         Path(args[3]).write_text(negative.model_dump_json())
 
-    monkeypatch.setattr(sdk, "tags_for_source", fail_tags)
-    monkeypatch.setattr(sdk, "subprocess_run", bridge)
+    monkeypatch.setattr(sdk_worker, "tags_for_source", fail_tags)
+    monkeypatch.setattr(sdk_worker, "subprocess_run", bridge)
     assert probe_on_worker(tmp_path / "helper", source, identity(source), lambda _: None, Event(),
                            shared=True) == negative.model_dump()
 
 
 def test_completed_negative_sdk_probe_moves_recording_to_review(paths):
-    from stitch_server.catalog import scan
-    from stitch_server.config import Settings
-    from stitch_server.db import Database, set_setting
-    from stitch_server.queue import VERSION, Queue
+    from export_server.catalog import scan
+    from export_server.config import Settings
+    from export_server.db import Database, set_setting
+    from export_server.queue import VERSION, Queue
 
     source = paths["input"] / "invalid.insv"
     source.write_bytes(b"synthetic invalid input")

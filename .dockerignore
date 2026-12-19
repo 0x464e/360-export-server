@@ -2,10 +2,10 @@
 !Dockerfile
 !pyproject.toml
 !uv.lock
-!stitch_server/
-!stitch_server/**/*.py
-!stitch_server/migrations/
-!stitch_server/migrations/*.sql
+!export_server/
+!export_server/**/*.py
+!export_server/migrations/
+!export_server/migrations/*.sql
 !web/
 !web/package.json
 !web/package-lock.json
@@ -16,3 +16,10 @@
 !web/src/*.tsx
 !web/src/*.ts
 !web/src/*.css
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!native/
+!native/CMakeLists.txt
+!native/bridge.cpp
+!deploy/
+!deploy/bridge-linux.sh

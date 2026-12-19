@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 
-from stitch_server.storage import BUFFER, StorageError, file_digest, identity, reserve, same_identity
+from export_server.storage import BUFFER, StorageError, file_digest, identity, reserve, same_identity
 
 Heartbeat = Callable[[float], None]
 
@@ -28,7 +28,7 @@ def subprocess_run(
         process = subprocess.Popen(
             args, stdin=subprocess.DEVNULL, stdout=output or subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, cwd=cwd, start_new_session=os.name == "posix",
-            env={key: value for key, value in os.environ.items() if not key.startswith("STITCH_")},
+            env={key: value for key, value in os.environ.items() if not key.startswith("EXPORT360_")},
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
         )
     except OSError as exc:
@@ -74,7 +74,7 @@ def flat_copy(path: Path, output: Path, pulse: Heartbeat, stop: Event) -> None:
         raise ExecutionError("disk", True) from exc
     with tempfile.TemporaryDirectory() as temp:
         progress = Path(temp) / "copy-progress.json"
-        command = [sys.executable, "-m", "stitch_server.executor", str(path), str(output), str(progress)]
+        command = [sys.executable, "-m", "export_server.executor", str(path), str(output), str(progress)]
         subprocess_run(command, pulse, stop, 24 * 3600, progress_path=progress)
 
 
@@ -89,7 +89,7 @@ def execute(
     if manifest["action"] == "flat_copy":
         flat_copy(source, result, pulse, stop)
     else:
-        from stitch_server.sdk import render
+        from export_server.sdk_worker import render
         render(helper, manifest, source, result, pulse, stop)
     if identity(source) != first:
         raise ExecutionError("input")

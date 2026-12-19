@@ -1,5 +1,7 @@
 import json
 import math
+import os
+import shutil
 import subprocess
 import tempfile
 from fractions import Fraction
@@ -9,6 +11,17 @@ from typing import Any
 
 class MediaError(ValueError):
     pass
+
+
+def media_tool(name: str) -> str:
+    directory = os.environ.get("EXPORT360_MEDIA_BIN")
+    if directory:
+        return str(Path(directory) / (name + (".exe" if os.name == "nt" else "")))
+    return name
+
+
+def media_tools() -> dict[str, bool]:
+    return {name: shutil.which(media_tool(name)) is not None for name in ("ffmpeg", "ffprobe", "exiftool")}
 
 
 def invoke(arguments: list[str], timeout: int = 45) -> Any:
@@ -25,7 +38,7 @@ def invoke(arguments: list[str], timeout: int = 45) -> Any:
 
 def probe(path: Path) -> dict:
     return invoke([
-        "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_format", "-show_streams",
+        media_tool("ffprobe"), "-v", "error", "-protocol_whitelist", "file", "-show_format", "-show_streams",
         "-of", "json", str(path),
     ])
 
@@ -62,7 +75,7 @@ def spherical(info: dict) -> bool:
 
 
 def decode(path: Path, seconds: float = 0, full: bool = False) -> None:
-    base = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file", "-threads", "2"]
+    base = [media_tool("ffmpeg"), "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file", "-threads", "2"]
     for position in ([0] if full or not seconds else [0, seconds / 2, max(0, seconds - min(0.5, seconds / 4))]):
         seek = ["-ss", str(position)] if position > 0 else []
         args = base + seek + ["-i", str(path), "-map", "0:v:0", "-map", "0:a?"]

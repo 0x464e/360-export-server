@@ -30,8 +30,8 @@ A missing source preserves its catalog entry. The controller distinguishes confi
 
 ## Immich and notifications
 
-Use Immich's own periodic external library scans by default. To request a debounced library scan after completed automated batches, set `STITCH_IMMICH_URL`, `STITCH_IMMICH_LIBRARY` and `STITCH_IMMICH_KEY` on the controller. Use the external library ID and a key with permission for its scan endpoint. Scan state and retries appear in History. API scan requests have no effect on existing import receipts. [Immich external libraries](https://docs.immich.app/features/libraries/), [Immich scan endpoint](https://api.immich.app/endpoints/libraries/scanLibrary)
+Use Immich's own periodic external library scans by default. To request a debounced library scan after completed automated batches, set `EXPORT360_IMMICH_URL`, `EXPORT360_IMMICH_LIBRARY` and `EXPORT360_IMMICH_KEY` on the controller. Use the external library ID and a key with permission for its scan endpoint. Scan state and retries appear in History. API scan requests have no effect on existing import receipts. [Immich external libraries](https://docs.immich.app/features/libraries/), [Immich scan endpoint](https://api.immich.app/endpoints/libraries/scanLibrary)
 
-For a provider-neutral batch notification, set `STITCH_NOTIFICATION_URL` and optionally `STITCH_NOTIFICATION_TOKEN`. The controller POSTs the event `stitch.batch.finished`, a batch identifier and job counts by state. It sends the batch ID as the `Idempotency-Key` for consumers that deduplicate retries.
+For a provider-neutral batch notification, set `EXPORT360_NOTIFICATION_URL` and optionally `EXPORT360_NOTIFICATION_TOKEN`. The controller POSTs the event `stitch.batch.finished`, a batch identifier and job counts by state. It sends the batch ID as the `Idempotency-Key` for consumers that deduplicate retries.
 
 Use `/health` for liveness, `/ready` for database readiness and authenticated `/metrics` for job counts by state. Operational logs exclude source paths, GPS, credentials and raw vendor logs. Vendor helper exit status and completion messages are checked together with independently validated output.

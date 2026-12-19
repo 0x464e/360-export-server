@@ -1,10 +1,13 @@
 import json
 import os
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+WORKER_AVAILABLE = find_spec("export_server.worker") is not None
 
 
 class Profile(BaseModel):
@@ -40,8 +43,8 @@ class Settings(BaseModel):
     input_marker: str = Field(default="", pattern=r"^[a-zA-Z0-9_-]{0,80}$")
     storage_id: str = Field(default="recordings", pattern=r"^[a-zA-Z0-9_-]{1,48}$")
     staging_id: str = Field(default="staging", pattern=r"^[a-zA-Z0-9_-]{1,48}$")
-    local_worker: bool = True
-    default_worker: str = "local"
+    local_worker: bool = WORKER_AVAILABLE
+    default_worker: str = "local" if WORKER_AVAILABLE else "any"
     stable_seconds: int = Field(default=30, ge=0, le=86400)
     scan_seconds: int = Field(default=300, ge=5, le=86400)
     delay_seconds: int = Field(default=600, ge=0, le=86400 * 30)
@@ -63,16 +66,20 @@ class Settings(BaseModel):
     def unique_storage_ids(self) -> Self:
         if self.storage_id == self.staging_id:
             raise ValueError("Input and staging storage IDs must differ")
+        if not self.local_worker and self.default_worker == "local":
+            self.default_worker = "any"
         return self
 
 
 def external_settings() -> dict:
-    file = os.environ.get("STITCH_CONFIG")
+    file = os.environ.get("EXPORT360_CONFIG")
     values = json.loads(Path(file).read_text(encoding="utf-8")) if file else {}
     for key in Settings.model_fields:
-        raw = os.environ.get(f"STITCH_{key.upper()}")
+        raw = os.environ.get(f"EXPORT360_{key.upper()}")
         if raw is not None:
             values[key] = json.loads(raw) if key == "profile" else raw
+    if not WORKER_AVAILABLE:
+        values["local_worker"] = False
     unknown = values.keys() - Settings.model_fields.keys()
     if unknown:
         raise ValueError("Unknown configuration fields")

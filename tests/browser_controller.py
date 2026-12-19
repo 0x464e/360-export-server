@@ -19,16 +19,16 @@ def main():
         (recordings / "Weekend" / "Photo.insp").write_bytes(b"synthetic review sample")
         env = {
             **os.environ,
-            "STITCH_STATE": str(root / "state"),
-            "STITCH_INPUT_PATH": str(recordings),
-            "STITCH_OUTPUT_PATH": str(root / "library"),
-            "STITCH_STAGING_PATH": str(root / "staging"),
-            "STITCH_ADMIN_PASSWORD": "browser-fixture-password",
-            "STITCH_LOCAL_WORKER": "true",
-            "STITCH_DEFAULT_WORKER": "local",
-            "STITCH_SECURE_COOKIE": "false",
+            "EXPORT360_STATE": str(root / "state"),
+            "EXPORT360_INPUT_PATH": str(recordings),
+            "EXPORT360_OUTPUT_PATH": str(root / "library"),
+            "EXPORT360_STAGING_PATH": str(root / "staging"),
+            "EXPORT360_ADMIN_PASSWORD": "browser-fixture-password",
+            "EXPORT360_LOCAL_WORKER": "true",
+            "EXPORT360_DEFAULT_WORKER": "local",
+            "EXPORT360_SECURE_COOKIE": "false",
         }
-        subprocess.run([sys.executable, "-m", "stitch_server", "controller", "--port", "18750"], env=env, check=True)
+        subprocess.run([sys.executable, "-m", "export_server", "controller", "--port", "18750"], env=env, check=True)
 
 
 if __name__ == "__main__":

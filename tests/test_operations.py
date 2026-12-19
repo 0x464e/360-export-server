@@ -6,10 +6,10 @@ from conftest import put_clip, wait_for
 from fastapi.testclient import TestClient
 from test_import import HEADERS, setup, sign_in
 
-from stitch_server.app import Controller, create_app
-from stitch_server.config import Settings
-from stitch_server.operations import immich_tick
-from stitch_server.storage import CHUNK
+from export_server.app import Controller, create_app
+from export_server.config import Settings
+from export_server.operations import immich_tick
+from export_server.storage import CHUNK
 
 
 def test_manual_adopt_and_upload_protect_outputs(paths, clip):
@@ -91,9 +91,9 @@ def test_chunk_resume_and_wrong_digest(paths, clip):
 
 def test_immich_fixture_retries_without_export(paths, monkeypatch):
     library = "12345678-9abc-4def-8123-456789abcdef"
-    monkeypatch.setenv("STITCH_IMMICH_URL", "https://immich.example.invalid")
-    monkeypatch.setenv("STITCH_IMMICH_KEY", "fixture-key")
-    monkeypatch.setenv("STITCH_IMMICH_LIBRARY", library)
+    monkeypatch.setenv("EXPORT360_IMMICH_URL", "https://immich.example.invalid")
+    monkeypatch.setenv("EXPORT360_IMMICH_KEY", "fixture-key")
+    monkeypatch.setenv("EXPORT360_IMMICH_LIBRARY", library)
     controller = Controller(paths["state"])
     times = []
     with controller.db.connect(write=True) as conn:
@@ -124,8 +124,8 @@ def test_automatic_schedule_requires_setup_and_never_queues_flat_without_consent
     controller = Controller(paths["state"])
     config = Settings(input_path=str(paths["input"]), output_path=str(paths["output"]),
                       staging_path=str(paths["stage"]), policy="immediate", stable_seconds=0)
-    from stitch_server.catalog import scan
-    from stitch_server.operations import save_settings, schedule
+    from export_server.catalog import scan
+    from export_server.operations import save_settings, schedule
     schedule(controller, config)
     save_settings(controller, config)
     scan(controller.db, config)
@@ -137,13 +137,13 @@ def test_automatic_schedule_requires_setup_and_never_queues_flat_without_consent
 def test_webhook_emits_counts_without_paths_or_credentials(paths, clip, monkeypatch):
     from test_durability import configured_queue
 
-    from stitch_server.notifications import notify
+    from export_server.notifications import notify
 
     _, db, config, queue = configured_queue(paths, clip)
     assert queue.enqueue([1], config, "local", flat=True)["jobs"]
     assert queue.control_jobs([1], "cancel", None) == 1
-    monkeypatch.setenv("STITCH_NOTIFICATION_URL", "https://listener.example.invalid/receive")
-    monkeypatch.setenv("STITCH_NOTIFICATION_TOKEN", "test-bearer")
+    monkeypatch.setenv("EXPORT360_NOTIFICATION_URL", "https://listener.example.invalid/receive")
+    monkeypatch.setenv("EXPORT360_NOTIFICATION_TOKEN", "test-bearer")
     received = []
 
     def fixture(request):
@@ -163,8 +163,8 @@ def test_webhook_emits_counts_without_paths_or_credentials(paths, clip, monkeypa
 
 
 def test_background_policy_has_inventory_baseline(paths, clip):
-    from stitch_server.catalog import scan
-    from stitch_server.operations import save_settings, schedule
+    from export_server.catalog import scan
+    from export_server.operations import save_settings, schedule
 
     controller = Controller(paths["state"])
     config = Settings(input_path=str(paths["input"]), output_path=str(paths["output"]),

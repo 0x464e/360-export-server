@@ -4,11 +4,11 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from conftest import put_clip
 
-from stitch_server.catalog import scan
-from stitch_server.config import Settings
-from stitch_server.db import Database, set_setting
-from stitch_server.queue import VERSION, Conflict, Queue
-from stitch_server.storage import StorageError, file_digest, safe_path
+from export_server.catalog import scan
+from export_server.config import Settings
+from export_server.db import Database, set_setting
+from export_server.queue import VERSION, Conflict, Queue
+from export_server.storage import StorageError, file_digest, safe_path
 
 
 def configured_queue(paths, clip):
@@ -51,7 +51,7 @@ def prepare(paths, clip, *, ready=True):
 
 def test_recover_after_link_before_database_commit(paths, clip, monkeypatch):
     db, config, queue, job = prepare(paths, clip)
-    from stitch_server import queue as queue_module
+    from export_server import queue as queue_module
 
     class Interruption(BaseException):
         pass
@@ -75,7 +75,7 @@ def test_recover_after_link_before_database_commit(paths, clip, monkeypatch):
 
 def test_link_unavailable_and_disk_full_fail_closed(paths, clip, monkeypatch):
     db, config, queue, _ = prepare(paths, clip)
-    from stitch_server import queue as queue_module
+    from export_server import queue as queue_module
 
     def no_link(*_):
         raise OSError("no hard links")

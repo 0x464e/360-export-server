@@ -18,12 +18,12 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
-from stitch_server.catalog import PROBE_VERSION
-from stitch_server.config import Settings
-from stitch_server.db import encode, set_setting, setting
-from stitch_server.media import MediaError, decode, duration, probe, spherical, streams, validate_flat
-from stitch_server.queue import Conflict, token_hash
-from stitch_server.storage import (
+from export_server.catalog import PROBE_VERSION
+from export_server.config import Settings
+from export_server.db import encode, set_setting, setting
+from export_server.media import MediaError, decode, duration, probe, spherical, streams, validate_flat
+from export_server.queue import Conflict, token_hash
+from export_server.storage import (
     BUFFER,
     StorageError,
     file_digest,
@@ -57,7 +57,7 @@ def save_settings(controller, values: Settings):
             input_root, output_root, private_stage = roots
             validate_layout(input_root, output_root, private_stage, shared)
     with controller.db.connect(write=True) as conn:
-        controller.queue.target_exists(conn, next_config.default_worker)
+        controller.queue.target_exists(conn, next_config.default_worker, local_enabled=next_config.local_worker)
         if moved and conn.execute(
             "SELECT 1 FROM jobs WHERE state IN ('queued','running','validating','publishing') "
             "UNION ALL SELECT 1 FROM publications WHERE state='intent' LIMIT 1"
@@ -158,7 +158,7 @@ def cleanup(controller, config: Settings) -> None:
 
 
 def immich_config() -> tuple[str, str, str] | None:
-    url, key, library = (os.environ.get(f"STITCH_IMMICH_{item}", "") for item in ("URL", "KEY", "LIBRARY"))
+    url, key, library = (os.environ.get(f"EXPORT360_IMMICH_{item}", "") for item in ("URL", "KEY", "LIBRARY"))
     parsed = urlparse(url)
     local_http = parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
     if not ((parsed.scheme == "https" and parsed.hostname) or local_http) or parsed.username or parsed.password:
@@ -207,7 +207,7 @@ def maintenance(controller):
         cleanup(controller, controller.settings())
         controller.last_cleanup = now
     immich_tick(controller)
-    from stitch_server.notifications import notify
+    from export_server.notifications import notify
     notify(controller.db)
 
 
@@ -223,7 +223,7 @@ def manual_validation(path: Path, kind: str) -> dict:
             raise MediaError("Manual panorama video requires equirectangular projection tags")
         decode(path, duration(video[0], info))
     elif kind == "sphere_photo":
-        from stitch_server.sdk import exif
+        from export_server.sdk import exif
 
         tags = exif(path, ["XMP-GPano:ProjectionType", "XMP-GPano:FullPanoWidthPixels",
                            "XMP-GPano:FullPanoHeightPixels"])
@@ -255,7 +255,7 @@ def manual_record(controller, source_id: int, relative: str, kind: str, source_f
     details = manual_validation(source_file, kind)
     if file_key(source_file) != current or file_digest(source_file) != digest:
         raise Conflict("Manual file changed during validation")
-    from stitch_server.storage import path_key
+    from export_server.storage import path_key
     with controller.db.connect(write=True) as conn:
         source = conn.execute("SELECT * FROM sources WHERE id=? AND root=?", (source_id, config.storage_id)).fetchone()
         if not source or not setting(conn, "configured", False):

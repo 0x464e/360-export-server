@@ -1,6 +1,8 @@
 import shutil
 import subprocess
+import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -41,3 +43,18 @@ def wait_for(get, check, timeout=18):
             return result
         time.sleep(0.15)
     raise AssertionError(f"Timed out waiting for condition. Last observed: {result}")
+
+
+@contextmanager
+def process(args, env):
+    proc = subprocess.Popen([sys.executable, "-m", "export_server", *args], env=env)
+    try:
+        yield proc
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(14)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
