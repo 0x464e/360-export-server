@@ -70,11 +70,11 @@ def capabilities(roots: dict, scratch: Path, limit: int, local: bool = False) ->
     version = None
     model_files = False
     if helper:
-        from export_server.sdk_worker import helper_version, models_path
+        from export_server.sdk_worker import has_models, helper_version, models_path
         version = helper_version(helper)
         if version:
             actions += ["probe", "stitch_video", "stitch_photo"]
-            model_files = models_path(helper).is_dir()
+            model_files = has_models(models_path(helper))
     return Capabilities(
         actions=actions, roots=mapped, max_bytes=limit, scratch_free=shutil.disk_usage(scratch).free,
         sdk=version, local=local,

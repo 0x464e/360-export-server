@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 from export_server.media import media_tools
-from export_server.sdk_worker import helper_version
+from export_server.sdk_worker import has_models, helper_version
 
 
 def configure_runtime() -> Path:
@@ -18,4 +18,4 @@ def configure_runtime() -> Path:
 def runtime_diagnostics(root: Path) -> dict:
     sdk = root / "sdk"
     return {**media_tools(), "sdk": helper_version(sdk / "stitch-sdk-bridge.exe"),
-            "models": (sdk / "models").is_dir()}
+            "models": has_models(sdk / "models")}

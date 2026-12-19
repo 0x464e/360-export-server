@@ -18,7 +18,7 @@ docker buildx build --load --platform linux/amd64 --target full --tag 360-export
   --build-context metadata_sdk=/private/linux-metadata-sdk .
 ```
 
-The full build uses Ubuntu 22.04 and compiles the C++ bridge against the supplied Linux SDK headers and libraries. It copies the runtime libraries and one models directory into the final image. The bridge gets its own library search path so that FFmpeg and Python load their normal system libraries. The compiler, SDK development files, example programs, and archives stay outside the runtime image. The lightweight Debian controller also excludes the worker, executor, and SDK bridge client.
+The full build uses Ubuntu 22.04 and compiles the C++ bridge against the supplied Linux SDK headers and libraries. It packages the Media and metadata runtime libraries with the model payload from the Debian package's `bin/models`. It excludes the separate camera-control library and checks that the models directory contains a nonempty model file. The SDK runtime has its own image layer, so a cached rebuild can reuse that layer when the bridge changes. The bridge gets its own library search path so that FFmpeg and Python load their normal system libraries. The compiler, SDK development files, example programs, and archives stay outside the runtime image. The lightweight Debian controller also excludes the worker, executor, and SDK bridge client.
 
 ## Portable Windows x64 ZIPs
 

@@ -20,10 +20,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgtk-3-0 libdc1394-25 libopenblas0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-FROM sdk-system AS sdk-build
-RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make \
-    && rm -rf /var/lib/apt/lists/*
-COPY native/ /build/native/
+FROM ubuntu:22.04 AS sdk-runtime
+# CameraSDK is for camera control. The bridge only uses Media SDK and InsMetaDataSDK.
 RUN --mount=type=bind,from=media_sdk,target=/media \
     --mount=type=bind,from=metadata_sdk,target=/metadata \
     set -eux; \
@@ -32,15 +30,25 @@ RUN --mount=type=bind,from=media_sdk,target=/media \
     runtime=/opt/360-export-server/sdk; \
     mkdir -p "$runtime/lib"; \
     cp -a "$vendor"/lib/*.so* "$runtime/lib/"; \
-    cp -a "$vendor/lib/models" "$runtime/"; \
+    rm -f "$runtime/lib/libCameraSDK.so"; \
+    cp -a "$vendor/bin/models" "$runtime/"; \
+    test -n "$(find "$runtime/models" -maxdepth 1 -type f -name '*.ins' -size +0c -print -quit)"; \
     install -m 0644 /metadata/lib/libInsMetaDataSDK.so "$runtime/lib/"; \
+    rm -rf /tmp/sdk
+
+FROM sdk-system AS sdk-build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make \
+    && rm -rf /var/lib/apt/lists/*
+COPY native/ /build/native/
+RUN --mount=type=bind,from=media_sdk,target=/media \
+    --mount=type=bind,from=metadata_sdk,target=/metadata \
+    --mount=type=bind,from=sdk-runtime,source=/opt/360-export-server/sdk,target=/sdk \
+    set -eux; \
     cmake -S /build/native -B /build/bridge -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_RPATH=ON \
-        -DMEDIA_HEADERS=/media/include -DMEDIA_LIBRARY="$runtime/lib/libMediaSDK.so" \
+        -DMEDIA_HEADERS=/media/include -DMEDIA_LIBRARY=/sdk/lib/libMediaSDK.so \
         -DMETADATA_SDK_ROOT=/metadata; \
     cmake --build /build/bridge --parallel 2; \
-    install -m 0755 /build/bridge/stitch-sdk-bridge "$runtime/bridge"; \
-    rm -rf /tmp/sdk
-COPY --chmod=0755 deploy/bridge-linux.sh /opt/360-export-server/sdk/stitch-sdk-bridge
+    install -Dm 0755 /build/bridge/stitch-sdk-bridge /out/bridge
 
 FROM scratch AS application
 COPY --from=web /build/dist /app/web/dist/
@@ -53,10 +61,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libimage
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home exporter \
     && install -d -o exporter -g exporter -m 700 /state /scratch
+# Keep the vendor runtime layer independent of application and bridge changes.
+COPY --from=sdk-runtime /opt/360-export-server/sdk/ /opt/360-export-server/sdk/
+COPY --from=sdk-build /out/bridge /opt/360-export-server/sdk/bridge
+COPY --chmod=0755 deploy/bridge-linux.sh /opt/360-export-server/sdk/stitch-sdk-bridge
 COPY --from=application / /
 COPY export_server/*.py /app/export_server/
 COPY export_server/migrations/*.sql /app/export_server/migrations/
-COPY --from=sdk-build /opt/360-export-server/sdk/ /opt/360-export-server/sdk/
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 EXPORT360_STATE=/state EXPORT360_WEB=/app/web/dist \
     EXPORT360_WORKER_SCRATCH=/scratch \
     EXPORT360_SDK_HELPER=/opt/360-export-server/sdk/stitch-sdk-bridge EXPORT360_SDK_MODELS=/opt/360-export-server/sdk/models

@@ -23,6 +23,7 @@ from export_server.sdk import (
 )
 from export_server.sdk_worker import helper_version, probe_on_worker, render
 from export_server.storage import identity
+from export_server.worker import capabilities
 
 
 def vendor(**updates):
@@ -78,6 +79,29 @@ def test_absent_late_and_valid_gps():
     gps["timestamp_ms"] += 6000
     evidence = classify("insv", vendor(gps=gps, gps_status="in_clip"), dual(), tags)[2]
     assert evidence["gps_status"] == "late" and evidence["gps"] is None
+
+
+def test_worker_advertises_model_backed_modes_only_with_model_payload(tmp_path, monkeypatch):
+    helper = tmp_path / "bridge"
+    helper.touch()
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setenv("EXPORT360_SDK_HELPER", str(helper))
+    monkeypatch.setenv("EXPORT360_SDK_MODELS", str(models))
+    monkeypatch.setattr("export_server.sdk_worker.helper_version", lambda _: "3.2.0")
+
+    empty = capabilities({}, tmp_path, 10**9)
+    assert empty["sdk"] == "3.2.0"
+    assert empty["stitch_modes"] == ["optical"] and not empty["flowstate"]
+
+    model = models / "fixture.ins"
+    model.touch()
+    empty_file = capabilities({}, tmp_path, 10**9)
+    assert empty_file["stitch_modes"] == ["optical"] and not empty_file["flowstate"]
+
+    model.write_bytes(b"fixture model")
+    ready = capabilities({}, tmp_path, 10**9)
+    assert ready["stitch_modes"] == ["ai", "optical"] and ready["flowstate"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Uses a disposable POSIX executable")

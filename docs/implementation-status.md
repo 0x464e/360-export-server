@@ -21,6 +21,16 @@ The project is named `360-export-server`. The app code is MIT-licensed, and the 
 
 The packaged run passed 37 Linux Python tests and 10 targeted native Windows tests. The Linux suite skipped the Windows data-protection test and the opt-in source SDK test. Ruff, Pyright, the production web build and the Chromium workflow passed. The two Linux images were approximately 714 MB and 5.5 GB on disk. The Windows ZIP was approximately 1.11 GB.
 
+## Linux image size audit
+
+The full image is 5.497 GB uncompressed and its layer tars total about 2.278 GB with gzip level 6. The required Linux OpenCV binary accounts for 2.224 GB and contains 1.922 GB of CUDA kernels. The Windows worker ZIP unpacks to 2.744 GB with a different SDK library layout. See the [package measurements](image-size.md).
+
+The full image now packages the actual 17-file model payload and excludes the separate camera-control library. Empty model directories and empty model files no longer qualify a worker to advertise AI or FlowState. The SDK runtime layer was reused in a cached rebuild with a different bridge binary. The controller-only target still builds independently of the SDK.
+
+The Linux suite passed 40 tests with four platform or opt-in skips. Ruff, Pyright, the production web build, the slim-controller Compose smoke test and native Windows packaged diagnostics passed. The Windows check ran the updated model detection against the previously extracted SDK and tools.
+
+On the native Debian Docker VM with an RTX 2070 SUPER, GPU-enabled Compose probed and published P6 and V6 with full decode and kept both publications through restart. Standalone traces from the bundled bridge showed model files opening during AI photo and video export. The SDK selected hardware encoding and decoding for X5 video in both AI and optical modes and for X6 10-bit video at 30000/1001 and 50/1. Independent frame counts matched the earlier native Linux outputs. An exploratory WSL RTX 5090 video trace stalled after a Vulkan driver error, so the video validation used the native Linux VM.
+
 ## Standalone Windows verification
 
 The standalone ZIP was built with MSVC 14.52, Media SDK 3.2.0 and InsMetaDataSDK 2.0.2, then launched on native Windows x64 with an RTX 5090. The unpacked path contained spaces and the process used a separate working directory and a system-only PATH. The launcher served the bundled web UI and JavaScript. Local and enrolled loopback workers both published byte-identical flat fixtures. A queued export for an already occupied path was refused and preserved the existing library file.
