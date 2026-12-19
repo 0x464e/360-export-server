@@ -1,11 +1,14 @@
 import json
 import os
 import socket
+from threading import Event
 
 import httpx
 import pytest
 from conftest import process, put_clip, wait_for
 from test_import import HEADERS, setup, sign_in
+
+from export_server.worker import Remote
 
 
 @pytest.mark.parametrize(("local", "input_shared", "output_shared"), [(True, True, True), (False, False, False),
@@ -79,3 +82,20 @@ def test_controller_without_local_worker_rejects_local_pinning(paths, clip, monk
         response = client.post("/api/jobs/control", headers=HEADERS,
                                json={"ids": [job], "target": "local", "action": "retarget"})
         assert response.status_code == 409
+
+
+def test_empty_claim_allows_worker_to_wait_for_drain(paths, monkeypatch):
+    worker = Remote("http://127.0.0.1:8000", "a" * 32, "test token", {}, paths["state"], Event(), 1024)
+    drain = Event()
+    waited = []
+    responses = iter([httpx.Response(200, content=b"null")])
+
+    def wait(timeout):
+        waited.append(timeout)
+        drain.set()
+        return True
+
+    monkeypatch.setattr(drain, "wait", wait)
+    monkeypatch.setattr(worker, "request", lambda *args, **kwargs: next(responses))
+    worker.run(drain)
+    assert waited == [0.5]

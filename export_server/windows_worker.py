@@ -15,8 +15,7 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 
 from export_server.__main__ import configure_logging
-from export_server.media import media_tools
-from export_server.sdk_worker import helper_version
+from export_server.windows_runtime import configure_runtime, runtime_diagnostics
 from export_server.worker import run_worker, worker_endpoint
 
 
@@ -74,18 +73,12 @@ def main() -> int:
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("The portable worker requires native Windows x64")
-    root = Path(sys.executable).resolve().parent.parent
-    helper = root / "sdk" / "stitch-sdk-bridge.exe"
-    os.environ["EXPORT360_SDK_HELPER"] = str(helper)
-    os.environ["EXPORT360_SDK_MODELS"] = str(helper.parent / "models")
-    os.environ["EXPORT360_MEDIA_BIN"] = str(root / "tools")
-    version = helper_version(helper)
-    tools = media_tools()
+    runtime = runtime_diagnostics(configure_runtime())
     if args.diagnostics:
-        print(json.dumps({**tools, "sdk": version, "models": (helper.parent / "models").is_dir()}))
-        return 0 if all(tools.values()) and version and (helper.parent / "models").is_dir() else 1
+        print(json.dumps(runtime))
+        return 0 if all(runtime.values()) else 1
     try:
-        if not version or not (helper.parent / "models").is_dir() or not all(tools.values()):
+        if not all(runtime.values()):
             raise ValueError("Could not load the packaged SDK or media tools. Extract the complete ZIP.")
         home = Path(os.environ["LOCALAPPDATA"]) / "360-export-server"
         home.mkdir(parents=True, exist_ok=True)

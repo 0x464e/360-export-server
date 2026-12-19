@@ -20,7 +20,7 @@ docker buildx build --load --platform linux/amd64 --target full --tag 360-export
 
 The full build uses Ubuntu 22.04 and compiles the C++ bridge against the supplied Linux SDK headers and libraries. It copies the runtime libraries and one models directory into the final image. The bridge gets its own library search path so that FFmpeg and Python load their normal system libraries. The compiler, SDK development files, example programs, and archives stay outside the runtime image. The lightweight Debian controller also excludes the worker, executor, and SDK bridge client.
 
-## Portable Windows x64 ZIP
+## Portable Windows x64 ZIPs
 
 Use an x64 Visual Studio developer PowerShell with Desktop development with C++, CMake, and uv. Supply private extractions of the Windows Media SDK 3.2.0 and InsMetaDataSDK 2.0.2. Also supply the official Windows x64 Python embeddable ZIP, the FFmpeg directory containing `ffmpeg.exe` and `ffprobe.exe`, and the Windows ExifTool directory with its companion files. Use redistributable tool builds and include their licenses, notices, and corresponding source information in the tool notices directory. [Python's embeddable distribution](https://docs.python.org/3/using/windows.html#the-embeddable-package) · [FFmpeg license information](https://ffmpeg.org/legal.html)
 
@@ -38,6 +38,8 @@ Use an x64 Visual Studio developer PowerShell with Desktop development with C++,
 The build compiles a fresh x64 Release bridge, stages it alongside the SDK's DLLs and models, installs the locked Python packages, and checks the packaged bridge and media tools before writing the ZIP. The bridge uses Microsoft's mutex compatibility definition for the SDK's bundled MSVC runtime. [Microsoft STL changelog](https://github.com/microsoft/STL/wiki/Changelog#vs-2022-1710)
 
 Extract the result to a new directory and run `python\python.exe -m export_server.windows_worker --diagnostics` from that directory to check the packaged installation. Open **Start worker.cmd** for the worker itself.
+
+For the standalone ZIP, also have Node.js and npm available on the build machine. Run the same command with `-Standalone` and an output path such as `C:\private\360-export-server-win-x64.zip`. The builder runs the locked web build and includes its static assets and the SQL migrations. Extract the result and run `python\python.exe -m export_server.windows_controller --diagnostics` to check the package, or open **Start 360-export-server.cmd** to start the app.
 
 ## Isolated verification
 

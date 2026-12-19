@@ -6,7 +6,8 @@ A self-hosted application for turning Insta360 X5 and X6 recordings into validat
 | --- | --- |
 | Full Linux image | Controller with a local GPU worker, mixed operation, or an external Linux worker. Includes the SDK, models, and media tools. |
 | Slim Linux controller image | Controller with external workers. Includes the tools to validate, repair, and publish returned results. |
-| Portable Windows x64 ZIP | External Windows GPU worker. Extract the ZIP and open **Start worker.cmd**. |
+| Standalone Windows x64 ZIP | Native controller, web UI, and built-in GPU worker. Extract the ZIP and open **Start 360-export-server.cmd**. |
+| Worker-only Windows x64 ZIP | External Windows GPU worker. Extract the ZIP and open **Start worker.cmd**. |
 
 See [deployment](docs/deployment.md) for running the artifacts and [building from source](docs/building.md) for assembling them locally. Build and release publishing through GitHub Actions is a separate milestone.
 

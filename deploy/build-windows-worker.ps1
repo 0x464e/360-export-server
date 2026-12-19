@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory = $true)][string]$FfmpegDir,
     [Parameter(Mandatory = $true)][string]$ExifToolDir,
     [Parameter(Mandatory = $true)][string]$ToolNotices,
-    [Parameter(Mandatory = $true)][string]$OutputZip
+    [Parameter(Mandatory = $true)][string]$OutputZip,
+    [switch]$Standalone
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +21,7 @@ $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFrom
 if ([IO.Path]::GetExtension($destination) -ne '.zip') { throw 'OutputZip must end with .zip.' }
 if (Test-Path -LiteralPath $destination) { throw "Output ZIP already exists: $destination" }
 $null = Get-Command uv.exe
+if ($Standalone) { $null = Get-Command npm.cmd }
 
 $mediaBin = Join-Path $media 'bin'
 $models = Join-Path $mediaBin 'models'
@@ -36,7 +38,8 @@ if (-not (Get-ChildItem -LiteralPath $notices -File -Recurse | Select-Object -Fi
 }
 
 $workspace = Join-Path ([IO.Path]::GetTempPath()) ("export360-package-" + [Guid]::NewGuid().ToString('N'))
-$bundle = Join-Path $workspace '360-export-worker'
+$bundleName = if ($Standalone) { '360-export-server' } else { '360-export-worker' }
+$bundle = Join-Path $workspace $bundleName
 $python = Join-Path $bundle 'python'
 $tools = Join-Path $bundle 'tools'
 $sdk = Join-Path $bundle 'sdk'
@@ -80,12 +83,30 @@ try {
         Where-Object { $_.Name -notin @('CameraSDK.dll', 'InsMetaDataSDK.dll') } | Copy-Item -Destination $sdk
     Copy-Item -LiteralPath $metadataDll, $bridge -Destination $sdk
     Copy-Item -LiteralPath $models -Destination $sdk -Recurse
-    Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY_NOTICES.md'),
-        (Join-Path $PSScriptRoot 'Start worker.cmd'), (Join-Path $PSScriptRoot 'Configure worker.cmd') -Destination $bundle
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-worker.md') -Destination (Join-Path $bundle 'README.md')
+    Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $bundle
 
-    & $pythonExe -m export_server.windows_worker --diagnostics
-    if ($LASTEXITCODE -ne 0) { throw 'The packaged worker could not load its SDK or media tools.' }
+    $module = 'export_server.windows_worker'
+    if ($Standalone) {
+        $webRoot = Join-Path $root 'web'
+        & npm.cmd --prefix $webRoot ci
+        if ($LASTEXITCODE -ne 0) { throw 'Could not install the locked web dependencies.' }
+        & npm.cmd --prefix $webRoot run build
+        if ($LASTEXITCODE -ne 0) { throw 'Could not build the web interface.' }
+        Copy-Item -LiteralPath (Join-Path $webRoot 'dist') -Destination (Join-Path $bundle 'app\web') -Recurse
+        $migrations = Join-Path $source 'migrations'
+        New-Item -ItemType Directory $migrations | Out-Null
+        Copy-Item -Path (Join-Path $root 'export_server\migrations\*.sql') -Destination $migrations
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start 360-export-server.cmd') -Destination $bundle
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-controller.md') -Destination (Join-Path $bundle 'README.md')
+        $module = 'export_server.windows_controller'
+    } else {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start worker.cmd'),
+            (Join-Path $PSScriptRoot 'Configure worker.cmd') -Destination $bundle
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-worker.md') -Destination (Join-Path $bundle 'README.md')
+    }
+
+    & $pythonExe -m $module --diagnostics
+    if ($LASTEXITCODE -ne 0) { throw 'The Windows package failed diagnostics.' }
     & (Join-Path $tools 'ffprobe.exe') -version | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'The bundled FFprobe failed to start.' }
     & (Join-Path $tools 'ffmpeg.exe') -version | Out-Host

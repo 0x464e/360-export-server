@@ -16,9 +16,20 @@ The project is named `360-export-server`. The app code is MIT-licensed, and the 
 | --- | --- |
 | Slim Debian Bookworm controller | Built without the SDK, models, bridge, or worker execution modules. The CLI exposes controller and diagnostics modes. The controller rejects local job targets, accepts authenticated external workers, validates incoming media, and preserves its publication across Compose restart. |
 | Full Ubuntu 22.04 Linux x64 image | Compiled the bridge from source against the private Media SDK 3.2.0 and InsMetaDataSDK 2.0.2 inputs. The bundled bridge reports SDK 3.2.0. On WSL Linux with an RTX 5090, GPU-enabled Compose probed and published P6 with full decode and retained the publication across restart. The same image also ran in standalone worker mode and returned a synthetic flat MP4 to the slim controller. |
-| Portable Windows x64 ZIP | Built the bridge with MSVC 14.52 and packaged the SDK 3.2.0, metadata SDK 2.0.2, models, embedded Python 3.14.4, locked worker dependencies and media tools. The worker ran on native Windows with an RTX 5090 from an extracted directory containing spaces and a PATH limited to Windows system directories. It saved Windows-protected enrollment, streamed P6 and V6 to the slim controller for validated publication, drained cleanly, and processed a synthetic flat import after restart with saved enrollment. |
+| Worker-only Windows x64 ZIP | Built the bridge with MSVC 14.52 and packaged the SDK 3.2.0, metadata SDK 2.0.2, models, embedded Python 3.14.4, locked worker dependencies and media tools. The worker ran on native Windows with an RTX 5090 from an extracted directory containing spaces and a PATH limited to Windows system directories. It saved Windows-protected enrollment, streamed P6 and V6 to the slim controller for validated publication, drained cleanly, and processed a synthetic flat import after restart with saved enrollment. |
+| Standalone Windows x64 ZIP | Uses the same SDK and tools as the worker-only package. Adds the built web UI, SQL migrations and a launcher for a loopback controller with a built-in local worker. State lives under the current Windows profile so the ZIP can be replaced without reconfiguring. |
 
 The packaged run passed 37 Linux Python tests and 10 targeted native Windows tests. The Linux suite skipped the Windows data-protection test and the opt-in source SDK test. Ruff, Pyright, the production web build and the Chromium workflow passed. The two Linux images were approximately 714 MB and 5.5 GB on disk. The Windows ZIP was approximately 1.11 GB.
+
+## Standalone Windows verification
+
+The standalone ZIP was built with MSVC 14.52, Media SDK 3.2.0 and InsMetaDataSDK 2.0.2, then launched on native Windows x64 with an RTX 5090. The unpacked path contained spaces and the process used a separate working directory and a system-only PATH. The launcher served the bundled web UI and JavaScript. Local and enrolled loopback workers both published byte-identical flat fixtures. A queued export for an already occupied path was refused and preserved the existing library file.
+
+The native photo trial exposed an error in the controller's post-repair disk flush. The publisher now opens its writable staging copy with write access for that flush. The synthetic publication regression fails before the change and passes afterward on native Windows. The rebuilt ZIP published P6 to local NTFS with full decode and the expected panorama metadata. [Microsoft FlushFileBuffers documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)
+
+The standalone app also finished V6 after drain was requested during rendering. Independent checks confirmed 7680×3840, 30000/1001 fps, 757 decoded frames, HEVC Main 10, stereo AAC, spherical metadata, capture time, and GPS. Restarting from a relocated extraction retained the catalog, administrator password, and existing publication. The staged inputs and pre-existing library file matched their original bytes after testing.
+
+The follow-up passed 39 Linux Python tests with four platform or opt-in skips, 11 targeted native Windows tests, Ruff, Pyright, the production web build, Chromium, and the slim-controller Compose smoke test. An idle worker now waits briefly after an empty claim during controller shutdown.
 
 ## Evidence
 

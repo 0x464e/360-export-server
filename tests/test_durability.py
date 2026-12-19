@@ -6,7 +6,7 @@ from conftest import put_clip
 
 from export_server.catalog import scan
 from export_server.config import Settings
-from export_server.db import Database, set_setting
+from export_server.db import Database, encode, set_setting
 from export_server.queue import VERSION, Conflict, Queue
 from export_server.storage import StorageError, file_digest, safe_path
 
@@ -71,6 +71,32 @@ def test_recover_after_link_before_database_commit(paths, clip, monkeypatch):
     with db.connect() as conn:
         assert conn.execute("SELECT count(*) FROM publications WHERE state='published'").fetchone()[0] == 1
     assert final.read_bytes() == clip.read_bytes()
+
+
+def test_repaired_result_is_synced_and_published(paths, clip, monkeypatch):
+    from export_server import sdk
+
+    source, db, config, queue = configured_queue(paths, clip)
+    original = source.read_bytes()
+    with db.connect(write=True) as conn:
+        conn.execute("UPDATE sources SET classification='sphere_photo',evidence=?",
+                     (encode({"sdk": "3.2.0", "model": "X6", "width": 15520}),))
+    assert queue.enqueue([1], config, "local")["jobs"]
+    job = queue.claim("local", cap(local=True, actions=["stitch_photo"], sdk="3.2.0", cameras=["X6"],
+                                   bit_depths=[8], stitch_modes=["ai"], flowstate=True), config)
+    assert job
+    result = queue.result_file(job["attempt"], job)
+    result.write_bytes(b"synthetic render")
+    queue.complete("local", job["attempt"], job["token"], file_digest(result), result.stat().st_size)
+    monkeypatch.setattr(sdk, "validate_stitched", lambda *_: {})
+    monkeypatch.setattr(sdk, "repair", lambda path, *_: path.write_bytes(b"synthetic repaired render"))
+
+    queue.validate_one(config)
+    assert job_state(db) == "publishing"
+    queue.publish_one(config)
+    assert job_state(db) == "done"
+    assert (paths["output"] / "roundtrip/clip.jpg").read_bytes() == b"synthetic repaired render"
+    assert source.read_bytes() == original
 
 
 def test_link_unavailable_and_disk_full_fail_closed(paths, clip, monkeypatch):

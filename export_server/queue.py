@@ -475,7 +475,8 @@ class Queue:
                 prepared.replace(tagged)
                 prepared = tagged
                 repair(prepared, source, plan)
-                with prepared.open("rb") as stream:
+                # Windows requires a writable handle to flush the repaired staging file.
+                with prepared.open("r+b") as stream:
                     os.fsync(stream.fileno())
                 sync_dir(prepared.parent)
                 digest, size = file_digest(prepared), prepared.stat().st_size

@@ -239,13 +239,16 @@ class Remote:
             while not (self.stop.is_set() or drain.is_set()):
                 try:
                     job = self.request("POST", "claim", json=capabilities(self.roots, self.scratch, self.limit)).json()
-                    if job:
-                        if drain.is_set():
-                            self.request("POST", f"attempt/{job['attempt']}/fail",
-                                         headers={"X-Attempt-Token": job["token"]},
-                                         json={"code": "stopped", "transient": True})
-                            break
-                        self.run_job(job)
+                    if job is None:
+                        # A draining controller returns immediately instead of long-polling.
+                        drain.wait(0.5)
+                        continue
+                    if drain.is_set():
+                        self.request("POST", f"attempt/{job['attempt']}/fail",
+                                     headers={"X-Attempt-Token": job["token"]},
+                                     json={"code": "stopped", "transient": True})
+                        break
+                    self.run_job(job)
                 except httpx.HTTPStatusError as exc:
                     logger.error("controller_rejected_worker status=%s", exc.response.status_code)
                     if exc.response.status_code in {401, 403, 422}:
