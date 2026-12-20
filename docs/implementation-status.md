@@ -31,6 +31,10 @@ The Linux suite passed 40 tests with four platform or opt-in skips. Ruff, Pyrigh
 
 On the native Debian Docker VM with an RTX 2070 SUPER, GPU-enabled Compose probed and published P6 and V6 with full decode and kept both publications through restart. Standalone traces from the bundled bridge showed model files opening during AI photo and video export. The SDK selected hardware encoding and decoding for X5 video in both AI and optical modes and for X6 10-bit video at 30000/1001 and 50/1. Independent frame counts matched the earlier native Linux outputs. An exploratory WSL RTX 5090 video trace stalled after a Vulkan driver error, so the video validation used the native Linux VM.
 
+## CPU rendering feasibility
+
+The Linux Media SDK 3.2.0 sample produced a valid full-resolution P6 optical photo and a reduced-resolution V5 H.264 video using Mesa llvmpipe with GPU devices inaccessible. It still required an EGL graphics context. Requesting AI for the same photo produced the optical result. CPU rendering stays outside initial release support. See the [compatibility matrix and test conditions](cpu-rendering.md).
+
 ## Standalone Windows verification
 
 The standalone ZIP was built with MSVC 14.52, Media SDK 3.2.0 and InsMetaDataSDK 2.0.2, then launched on native Windows x64 with an RTX 5090. The unpacked path contained spaces and the process used a separate working directory and a system-only PATH. The launcher served the bundled web UI and JavaScript. Local and enrolled loopback workers both published byte-identical flat fixtures. A queued export for an already occupied path was refused and preserved the existing library file.
