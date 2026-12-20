@@ -26,3 +26,4 @@ docker buildx build --load --platform "linux/$arch" --target "$target" --tag "$i
   --label "org.opencontainers.image.description=$description" --label "org.opencontainers.image.licenses=$licenses" \
   "${args[@]}" .
 uv run --locked python tests/compose_smoke.py "${smoke[@]}" --platform "linux/$arch" --image "$image"
+docker image inspect --format 'Verified {{.Os}}/{{.Architecture}} image {{.Id}} at {{.Size}} bytes' "$image"

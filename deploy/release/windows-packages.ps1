@@ -27,6 +27,7 @@ try {
         & ./deploy/build-windows-package.ps1 @argsCommon -OutputZip $path -Standalone:($kind -eq 'server')
         & uv run --locked python deploy/release/windows_smoke.py $path $kind $version $revision
         if ($LASTEXITCODE -ne 0) { throw "Extracted $kind package failed validation" }
+        Write-Output ("Verified " + (Split-Path -Leaf $path) + " at " + (Get-Item -LiteralPath $path).Length + " bytes")
     }
 } finally {
     Pop-Location

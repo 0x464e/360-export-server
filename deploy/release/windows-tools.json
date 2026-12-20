@@ -9,13 +9,14 @@
     "filename": "ffmpeg-9.1-full_build-shared.zip",
     "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.zip",
     "sha256": "d010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898",
-    "source": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+    "source": "https://github.com/FFmpeg/FFmpeg/tree/74e4393595cf2b5857f0da925c4e0dd74ea306e5",
     "build": "https://www.gyan.dev/ffmpeg/builds/"
   },
   "exiftool": {
     "filename": "exiftool-13.69_64.zip",
     "url": "https://downloads.sourceforge.net/project/exiftool/exiftool-13.69_64.zip",
     "sha256": "76a88a7bc13b0235b2d01f633cfb7964536ea9fe0dbafc2382a382b7d52d1c04",
-    "source": "https://exiftool.org/checksums-13.69.txt"
+    "source": "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-13.69.tar.gz",
+    "source_sha256": "6426f72d4c1e4f5893f0d00da7b4131512c31722bed07fc15f189f50b2c9af36"
   }
 }

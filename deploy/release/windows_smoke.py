@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -62,6 +63,8 @@ def controller(command, root, env, package):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
+    password = "isolated-package-smoke"
+    env = {**env, "EXPORT360_ADMIN_PASSWORD": password}
     with subprocess.Popen(command + ["--no-browser", "--port", str(port)], cwd=root, env=env) as process:
         try:
             page = None
@@ -83,11 +86,21 @@ def controller(command, root, env, package):
             db = root / "profile/360-export-server/controller/catalog.sqlite"
             migrations = package / "app/export_server/migrations"
             expected = max(int(path.name.split("_")[0]) for path in migrations.glob("*.sql"))
-            with sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True) as conn:
+            with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
                 assert conn.execute("PRAGMA user_version").fetchone()[0] == expected
+            client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+            headers = {"Content-Type": "application/json", "X-Export360-Request": "1"}
+            with client.open(urllib.request.Request(url + "/api/login", json.dumps({"password": password}).encode(),
+                                                    headers), timeout=5):
+                pass
+            with client.open(urllib.request.Request(url + "/api/shutdown", b"{}", headers), timeout=5):
+                pass
+            assert process.wait(timeout=20) == 0
         finally:
-            process.terminate()
-            process.wait(timeout=15)
+            if process.poll() is None:
+                # Terminate any SDK helper still attached to this disposable controller.
+                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False)
+                process.wait(timeout=15)
 
 
 if __name__ == "__main__":
