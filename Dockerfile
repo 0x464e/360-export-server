@@ -38,6 +38,13 @@ RUN --mount=type=bind,from=media_sdk,target=/media \
     cp -a "$vendor/bin/models" "$runtime/"; \
     test -n "$(find "$runtime/models" -maxdepth 1 -type f -name '*.ins' -size +0c -print -quit)"; \
     install -m 0644 /metadata/lib/libInsMetaDataSDK.so "$runtime/lib/"; \
+    mkdir -p "$runtime/notices/media" "$runtime/notices/metadata"; \
+    for source in /media "$vendor"; do \
+        find "$source" -maxdepth 1 -type f \( -iname 'license*' -o -iname 'notice*' -o -iname 'readme*' \
+            -o -iname 'copying*' -o -iname 'eula*' \) -exec cp -n {} "$runtime/notices/media/" \;; \
+    done; \
+    find /metadata -maxdepth 1 -type f \( -iname 'license*' -o -iname 'notice*' -o -iname 'readme*' \
+        -o -iname 'copying*' -o -iname 'eula*' \) -exec cp {} "$runtime/notices/metadata/" \;; \
     rm -rf /tmp/sdk
 
 FROM sdk-system AS sdk-build
@@ -78,7 +85,7 @@ EXPOSE 8000
 ENTRYPOINT ["/opt/venv/bin/python", "-m", "export_server"]
 CMD ["controller", "--host", "0.0.0.0"]
 
-FROM alpine:3.23 AS controller-base
+FROM alpine:3.25 AS controller-base
 
 # The controller needs target-platform musllinux wheels and a musl interpreter.
 FROM controller-base AS controller-dependencies

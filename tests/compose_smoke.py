@@ -56,13 +56,16 @@ subprocess.run(["exiftool", "-ver"], check=True)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--full", action="store_true", help="check the SDK-included image on a Linux GPU host")
+    parser.add_argument("--full", action="store_true", help="check the SDK-included image")
+    parser.add_argument("--no-gpu", action="store_true", help="check the full bundle without GPU passthrough")
     parser.add_argument("--image", help="override the local image tag")
     parser.add_argument("--platform", choices=("linux/amd64", "linux/arm64"),
                         help="select the Compose platform and check the slim image's native binaries")
     parser.add_argument("--fixture", type=Path, help="copy an authorized INSV or INSP into the isolated run")
     options = parser.parse_args()
     fixture = options.fixture.resolve(strict=True) if options.fixture else None
+    if options.no_gpu and (not options.full or fixture):
+        parser.error("--no-gpu requires --full and synthetic media")
     if fixture and (not options.full or fixture.suffix.lower() not in {".insv", ".insp"}):
         parser.error("--fixture requires --full and an INSV or INSP path")
     if not Path("/var/run/docker.sock").is_socket():
@@ -98,7 +101,7 @@ def main():
         }
         if options.platform:
             env["DOCKER_DEFAULT_PLATFORM"] = options.platform
-        compose_files = ["-f", "compose.yaml", "-f", "deploy/compose.gpu.yaml"] if options.full else []
+        compose_files = ["-f", "compose.yaml", "-f", "deploy/compose.gpu.yaml"] if options.full and not options.no_gpu else []
 
         def compose(*args):
             subprocess.run(
