@@ -6,7 +6,9 @@ param(
     [Parameter(Mandatory = $true)][string]$ExifToolDir,
     [Parameter(Mandatory = $true)][string]$ToolNotices,
     [Parameter(Mandatory = $true)][string]$OutputZip,
-    [switch]$Standalone
+    [switch]$Standalone,
+    [string]$BuildRevision,
+    [string]$BridgeBuildDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,7 +83,7 @@ try {
     }
     Copy-Item -LiteralPath $notices -Destination (Join-Path $bundle 'tool-notices') -Recurse
 
-    $bridgeBuild = Join-Path $workspace 'bridge'
+    $bridgeBuild = if ($BridgeBuildDirectory) { $BridgeBuildDirectory } else { Join-Path $workspace 'bridge' }
     & $cmake.Source -S (Join-Path $root 'native') -B $bridgeBuild -A x64 "-DMEDIA_SDK_ROOT=$media" "-DMETADATA_SDK_ROOT=$metadata" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'SDK bridge configuration failed.' }
     & $cmake.Source --build $bridgeBuild --config Release | Out-Host
@@ -93,6 +95,21 @@ try {
     Copy-Item -LiteralPath $metadataDll, $bridge -Destination $sdk
     Copy-Item -LiteralPath $models -Destination $sdk -Recurse
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $bundle
+    foreach ($sdkInput in @(@{Name = 'media'; Path = $media}, @{Name = 'metadata'; Path = $metadata})) {
+        $sdkNotices = @(Get-ChildItem -LiteralPath $sdkInput.Path -File |
+            Where-Object { $_.Name -match '^(LICENSE|COPYING|NOTICE|README|EULA|THIRD-PARTY)' })
+        if ($sdkNotices.Count) {
+            $noticeDir = Join-Path $bundle ("sdk-notices\" + $sdkInput.Name)
+            New-Item -ItemType Directory -Force $noticeDir | Out-Null
+            $sdkNotices | Copy-Item -Destination $noticeDir
+        }
+    }
+    if ($BuildRevision) {
+        $version = & $pythonExe (Join-Path $PSScriptRoot 'release\version.py') $root
+        if ($LASTEXITCODE -ne 0) { throw 'Application version check failed.' }
+        @{version = $version; revision = $BuildRevision} | ConvertTo-Json -Compress |
+            Set-Content -Encoding ASCII -LiteralPath (Join-Path $bundle 'BUILD-INFO.json')
+    }
 
     $module = 'export_server.windows_worker'
     if ($Standalone) {

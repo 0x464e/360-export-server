@@ -1,0 +1,41 @@
+{
+  "repository": "0x464e/360-export-server-sdk",
+  "platforms": {
+    "linux-amd64": {
+      "media": {
+        "version": "3.2.0",
+        "tag": "media-sdk-3.2.0",
+        "filename": "media-sdk-3.2.0-linux-amd64.tar",
+        "format": "tar",
+        "size": 2027141120,
+        "sha256": "efd27cd17f7eae75850918539bc99d2259dd261520700c02416e6807ebb90b51"
+      },
+      "metadata": {
+        "version": "2.0.2",
+        "tag": "metadata-sdk-2.0.2",
+        "filename": "metadata-sdk-2.0.2-linux-amd64.tar.gz",
+        "format": "tar.gz",
+        "size": 958524,
+        "sha256": "e0f3f3c97f4a686c847e9200ddd67080ba7986af00f83ce8ecd013df50eb4d2d"
+      }
+    },
+    "windows-x64": {
+      "media": {
+        "version": "3.2.0",
+        "tag": "media-sdk-3.2.0",
+        "filename": "media-sdk-3.2.0-windows-x64.zip",
+        "format": "zip",
+        "size": 1025682577,
+        "sha256": "1a8718ffe79aaddbba30d63c93d81fecd0beef6e005fc4cdfb541f30b9aa03d6"
+      },
+      "metadata": {
+        "version": "2.0.2",
+        "tag": "metadata-sdk-2.0.2",
+        "filename": "metadata-sdk-2.0.2-windows-x64.zip",
+        "format": "zip",
+        "size": 508195,
+        "sha256": "53c4a35611b36c405a97d8e8e2484e149d07dd976596d46b32cf3d268082f70c"
+      }
+    }
+  }
+}
