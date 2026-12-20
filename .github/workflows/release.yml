@@ -1,8 +1,5 @@
 name: Release artifacts
 on:
-  push:
-    branches: [master]
-    paths: [.github/workflows/release.yml]
   workflow_call:
     inputs:
       mode: {type: string, required: true}
