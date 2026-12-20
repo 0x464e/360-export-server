@@ -1,18 +1,20 @@
 # syntax=docker/dockerfile:1
-FROM node:24-bookworm-slim AS web
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
 WORKDIR /build
 COPY web/package.json web/package-lock.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY web/index.html web/tsconfig.json web/vite.config.ts ./
 COPY web/src/ ./src/
 RUN npm run build
 
 FROM ubuntu:22.04 AS dependencies
 COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /usr/local/bin/uv
-ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_PREFERENCE=only-managed
+ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_PREFERENCE=only-managed \
+    UV_LINK_MODE=copy UV_PYTHON_CACHE_DIR=/root/.cache/uv/python
 WORKDIR /build
+RUN --mount=type=cache,target=/root/.cache/uv uv python install --no-bin 3.12
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --no-install-project --python 3.12
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-install-project --python 3.12
 
 FROM ubuntu:22.04 AS sdk-system
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -50,22 +52,19 @@ RUN --mount=type=bind,from=media_sdk,target=/media \
     cmake --build /build/bridge --parallel 2; \
     install -Dm 0755 /build/bridge/stitch-sdk-bridge /out/bridge
 
-FROM scratch AS application
-COPY --from=web /build/dist /app/web/dist/
-COPY --from=dependencies /opt/python/ /opt/python/
-COPY --from=dependencies /opt/venv/ /opt/venv/
-COPY LICENSE THIRD_PARTY_NOTICES.md /app/
-
 FROM sdk-system AS full
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libimage-exiftool-perl ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home exporter \
     && install -d -o exporter -g exporter -m 700 /state /scratch
 # Keep the vendor runtime layer independent of application and bridge changes.
-COPY --from=sdk-runtime /opt/360-export-server/sdk/ /opt/360-export-server/sdk/
+COPY --link --from=sdk-runtime /opt/360-export-server/sdk/ /opt/360-export-server/sdk/
 COPY --from=sdk-build /out/bridge /opt/360-export-server/sdk/bridge
 COPY --chmod=0755 deploy/bridge-linux.sh /opt/360-export-server/sdk/stitch-sdk-bridge
-COPY --from=application / /
+COPY --link --from=dependencies /opt/python/ /opt/python/
+COPY --link --from=dependencies /opt/venv/ /opt/venv/
+COPY --link --from=web /build/dist /app/web/dist/
+COPY LICENSE THIRD_PARTY_NOTICES.md /app/
 COPY export_server/*.py /app/export_server/
 COPY export_server/migrations/*.sql /app/export_server/migrations/
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 EXPORT360_STATE=/state EXPORT360_WEB=/app/web/dist \
@@ -82,7 +81,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libimage
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home exporter \
     && install -d -o exporter -g exporter -m 700 /state
-COPY --from=application / /
+COPY --link --from=dependencies /opt/python/ /opt/python/
+COPY --link --from=dependencies /opt/venv/ /opt/venv/
+COPY --link --from=web /build/dist /app/web/dist/
+COPY LICENSE THIRD_PARTY_NOTICES.md /app/
 COPY export_server/__init__.py export_server/__main__.py export_server/app.py export_server/catalog.py \
     export_server/config.py export_server/db.py export_server/media.py export_server/notifications.py \
     export_server/operations.py export_server/queue.py export_server/sdk.py export_server/storage.py /app/export_server/
