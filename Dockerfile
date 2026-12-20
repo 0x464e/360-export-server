@@ -7,8 +7,10 @@ COPY web/index.html web/tsconfig.json web/vite.config.ts ./
 COPY web/src/ ./src/
 RUN npm run build
 
-FROM ubuntu:22.04 AS dependencies
-COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /usr/local/bin/uv
+FROM ghcr.io/astral-sh/uv:0.11 AS uv
+
+FROM ubuntu:22.04 AS full-dependencies
+COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_PREFERENCE=only-managed \
     UV_LINK_MODE=copy UV_PYTHON_CACHE_DIR=/root/.cache/uv/python
 WORKDIR /build
@@ -61,8 +63,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libimage
 COPY --link --from=sdk-runtime /opt/360-export-server/sdk/ /opt/360-export-server/sdk/
 COPY --from=sdk-build /out/bridge /opt/360-export-server/sdk/bridge
 COPY --chmod=0755 deploy/bridge-linux.sh /opt/360-export-server/sdk/stitch-sdk-bridge
-COPY --link --from=dependencies /opt/python/ /opt/python/
-COPY --link --from=dependencies /opt/venv/ /opt/venv/
+COPY --link --from=full-dependencies /opt/python/ /opt/python/
+COPY --link --from=full-dependencies /opt/venv/ /opt/venv/
 COPY --link --from=web /build/dist /app/web/dist/
 COPY LICENSE THIRD_PARTY_NOTICES.md /app/
 COPY export_server/*.py /app/export_server/
@@ -76,15 +78,33 @@ EXPOSE 8000
 ENTRYPOINT ["/opt/venv/bin/python", "-m", "export_server"]
 CMD ["controller", "--host", "0.0.0.0"]
 
-FROM debian:bookworm-slim AS controller
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libimage-exiftool-perl ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 1000 --create-home exporter \
+FROM alpine:3.23 AS controller-base
+
+# The controller needs target-platform musllinux wheels and a musl interpreter.
+FROM controller-base AS controller-dependencies
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_PREFERENCE=only-managed \
+    UV_LINK_MODE=copy UV_PYTHON_CACHE_DIR=/root/.cache/uv/python
+WORKDIR /build
+RUN --mount=type=cache,target=/root/.cache/uv uv python install --no-bin 3.12
+COPY pyproject.toml uv.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-install-project --no-build --python 3.12
+
+FROM controller-base AS controller-licenses
+RUN apk add --no-cache spdx-licenses-text
+
+FROM controller-base AS controller
+RUN apk add --no-cache ca-certificates exiftool ffmpeg \
+    && adduser -D -u 1000 exporter \
+    && chmod 0755 /home/exporter \
     && install -d -o exporter -g exporter -m 700 /state
-COPY --link --from=dependencies /opt/python/ /opt/python/
-COPY --link --from=dependencies /opt/venv/ /opt/venv/
+COPY --link --from=controller-dependencies /opt/python/ /opt/python/
+COPY --link --from=controller-dependencies /opt/venv/ /opt/venv/
 COPY --link --from=web /build/dist /app/web/dist/
 COPY LICENSE THIRD_PARTY_NOTICES.md /app/
+COPY --from=controller-licenses /usr/share/spdx/text/Artistic-1.0-Perl.txt /usr/share/spdx/text/GPL-2.0-only.txt \
+    /usr/share/spdx/text/GPL-3.0-only.txt /usr/share/spdx/text/LGPL-2.1-only.txt \
+    /usr/share/spdx/text/LGPL-3.0-only.txt /app/licenses/
 COPY export_server/__init__.py export_server/__main__.py export_server/app.py export_server/catalog.py \
     export_server/config.py export_server/db.py export_server/media.py export_server/notifications.py \
     export_server/operations.py export_server/queue.py export_server/sdk.py export_server/storage.py /app/export_server/

@@ -2,9 +2,9 @@
 
 ## Choose a Linux image
 
-Use the slim controller on Linux amd64 or ARM64 when all jobs go to external workers. The image includes Python, the web interface, and the media tools used for validation and publication. It exposes no local worker and cannot execute local jobs. An ARM64 controller can use a separate x64 rendering worker.
+Use the slim Alpine controller on Linux amd64 or ARM64 when all jobs go to external workers. The image includes Python, the web interface, and the media tools used for validation and publication. An ARM64 controller can use a separate x64 rendering worker. The host can run any Docker-compatible Linux distribution.
 
-Use the full Linux x64 image for local GPU rendering, a mixed installation, or a Linux worker connected to a separate controller. It includes the Media SDK, metadata SDK, models, bridge, Python, and validation tools. A rendering host needs a supported NVIDIA GPU, driver, and NVIDIA Container Toolkit. [NVIDIA setup guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+Use the full Ubuntu 22.04-based Linux x64 image for local GPU rendering, a mixed installation, or a Linux worker connected to a separate controller. It includes the Media SDK, metadata SDK, models, bridge, Python, and validation tools. A rendering host needs a supported NVIDIA GPU, driver, and NVIDIA Container Toolkit. [NVIDIA setup guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 
 Run from the directory with the Compose files. The commands below refer to the local image names from [the build guide](building.md). Set `EXPORT360_IMAGE` if you load or pull the corresponding image under another tag.
 

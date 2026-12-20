@@ -16,11 +16,26 @@ from conftest import process, wait_for
 
 HEADERS = {"X-Export360-Request": "1"}
 SLIM_CHECK = r"""
+import os
 import subprocess
 import sys
+import sysconfig
+from importlib.metadata import distribution
 from importlib.util import find_spec
 from pathlib import Path
+from stat import S_IMODE
 
+assert os.getuid() == os.getgid() == 1000
+state = Path("/state")
+assert state.stat().st_uid == state.stat().st_gid == 1000 and S_IMODE(state.stat().st_mode) == 0o700
+assert S_IMODE(Path.home().stat().st_mode) == 0o755
+assert sys.version_info[:2] == (3, 12) and sysconfig.get_config_var("MULTIARCH").endswith("-linux-musl")
+assert any("musllinux" in tag for tag in distribution("pydantic-core").read_text("WHEEL").splitlines())
+assert Path("/etc/alpine-release").is_file()
+assert Path("/app/licenses/GPL-3.0-only.txt").is_file()
+assert "/ld-musl-" in subprocess.check_output(["ldd", sys.executable], text=True)
+for package in ("gcompat", "libc6-compat", "glibc"):
+    assert subprocess.run(["apk", "info", "-e", package], capture_output=True).returncode == 1, package
 for module in ("worker", "executor", "sdk_worker", "windows_runtime", "windows_controller", "windows_worker"):
     assert find_spec(f"export_server.{module}") is None, module
 assert not Path("/opt/360-export-server/sdk").exists()
@@ -58,6 +73,10 @@ def main():
         input_dir, destination = root / "input", root / "destination"
         for path in (input_dir, destination / "library", destination / "staging"):
             path.mkdir(parents=True)
+        if os.getuid() != 1000:
+            # The disposable bind mounts also need to work on hosts such as Actions runners with UID 1001.
+            for path in (destination / "library", destination / "staging"):
+                path.chmod(0o777)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -67,7 +86,7 @@ def main():
             shutil.copyfile(fixture, source)
         else:
             subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=30",
-                            "-t", "1", "-threads", "1", "-c:v", "mpeg4", str(source)], check=True)
+                            "-t", "1", "-threads", "1", "-c:v", "libx264", str(source)], check=True)
         root.chmod(0o755)
         env = {
             **{key: value for key, value in os.environ.items() if not key.startswith("EXPORT360_")},
@@ -130,6 +149,8 @@ def main():
                 else:
                     compose("exec", "-T", "server", "/opt/venv/bin/python", "-c", SLIM_CHECK,
                             options.platform or "")
+                    media_checks = Path(__file__).with_name("media_checks.py").read_text(encoding="utf-8")
+                    compose("exec", "-T", "server", "/opt/venv/bin/python", "-c", media_checks)
                     assert not client.get("/api/workers").json()
                     enrollment = client.post("/api/workers", json={"name": "Fixture worker"},
                                              headers=HEADERS).raise_for_status().json()
@@ -149,7 +170,7 @@ def main():
                     job = run_job(client, source_id, target, confirm_flat=True)
                     assert job["media"] == {
                         "width": 128, "height": 72, "fps": "30", "seconds": 1.0,
-                        "codec": "mpeg4", "projection": "flat",
+                        "codec": "h264", "projection": "flat",
                     }, job
                     assert source.read_bytes() == output.read_bytes()
                 before = output.stat().st_ino
