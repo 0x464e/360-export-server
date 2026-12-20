@@ -1,0 +1,35 @@
+name: Release Please
+on:
+  push:
+    branches: [master]
+
+permissions: {}
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: release-please-master
+      cancel-in-progress: false
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      sha: ${{ steps.release.outputs.sha }}
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ secrets.ACTIONS_PAT }}
+          target-branch: master
+
+  stage:
+    needs: version
+    if: needs.version.outputs.created == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      mode: stage
+      commit: ${{ needs.version.outputs.sha }}
+      tag: ${{ needs.version.outputs.tag }}

@@ -1,0 +1,11 @@
+name: Linux fixture dependencies
+description: Install the host tools and locked Python environment for synthetic tests.
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+    - shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends ffmpeg libimage-exiftool-perl
+        uv sync --locked --python 3.12

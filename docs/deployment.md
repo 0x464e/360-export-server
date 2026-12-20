@@ -6,7 +6,7 @@ Use the slim Alpine controller on Linux amd64 or ARM64 when all jobs go to exter
 
 Use the full Ubuntu 22.04-based Linux x64 image for local GPU rendering, a mixed installation, or a Linux worker connected to a separate controller. It includes the Media SDK, metadata SDK, models, bridge, Python, and validation tools. A rendering host needs a supported NVIDIA GPU, driver, and NVIDIA Container Toolkit. [NVIDIA setup guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 
-Run from the directory with the Compose files. The commands below refer to the local image names from [the build guide](building.md). Set `EXPORT360_IMAGE` if you load or pull the corresponding image under another tag.
+Download and extract `360-export-server-compose.zip` from the [GitHub release](https://github.com/0x464e/360-export-server/releases/latest). Its two Compose files default to the versions in that release. The source checkout versions of the files default to local build tags. To switch the download to rolling updates set `EXPORT360_IMAGE=0x464e/360-export-server:controller` for slim or `EXPORT360_IMAGE=0x464e/360-export-server:latest` for full. To pin explicitly, use `0x464e/360-export-server:0.1.0-controller` or `0x464e/360-export-server:0.1.0`.
 
 ```sh
 export EXPORT360_INPUT_DIR=/path/to/recordings
@@ -51,7 +51,7 @@ docker run --rm --init --gpus all \
   --env NVIDIA_DRIVER_CAPABILITIES=compute,video,graphics,utility \
   --env-file /path/to/private-worker.env \
   --volume export360-scratch:/scratch \
-  360-export-server:full worker --controller https://export.example.net --id WORKER_ID
+  0x464e/360-export-server:0.1.0 worker --controller https://export.example.net --id WORKER_ID
 ```
 
 The worker streams inputs and results by default. For direct reads, bind-mount the recordings read-only and a [worker mapping file](../deploy/worker-mappings.linux.json), then pass its container path with `--mappings`. Map only the input ID to continue returning results through the controller. For shared result return, expose a separate **Shared worker staging** directory to both systems and map its staging ID. The worker needs no access to the final library. Ctrl+C drains the worker.
@@ -60,11 +60,11 @@ Optional values `EXPORT360_GPU_MIN_FREE_MIB` and `EXPORT360_GPU_ID` set a free V
 
 ## Standalone Windows app
 
-Extract the standalone x64 ZIP and follow its [included quickstart](../deploy/windows-controller.md). It covers the launcher, local library setup, stopping the application and updating the package. Local rendering needs a supported NVIDIA GPU and Windows driver. Follow the [HTTPS setup](#network-access) if other machines need to connect.
+Download `360-export-server-VERSION-win-x64.zip` and extract it and follow its [included quickstart](../deploy/windows-controller.md). It covers the launcher, local library setup, stopping the application and updating the package. Local rendering needs a supported NVIDIA GPU and Windows driver. Follow the [HTTPS setup](#network-access) if other machines need to connect.
 
 ## External Windows worker
 
-Extract the worker x64 ZIP and follow its [included quickstart](../deploy/windows-worker.md) for enrollment, stopping, and optional SMB input mapping. For UNC reads, use a dedicated read-only Windows identity. A containerized controller needs a mount its Docker daemon can traverse and container UID 1000 can read. The [mapping example](../deploy/worker-mappings.windows.json) also shows a separate shared-staging route.
+Download `360-export-worker-VERSION-win-x64.zip` and extract it and follow its [included quickstart](../deploy/windows-worker.md) for enrollment, stopping, and optional SMB input mapping. For UNC reads, use a dedicated read-only Windows identity. A containerized controller needs a mount its Docker daemon can traverse and container UID 1000 can read. The [mapping example](../deploy/worker-mappings.windows.json) also shows a separate shared-staging route.
 
 ## Settings and moving storage
 

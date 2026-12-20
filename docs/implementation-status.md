@@ -37,11 +37,12 @@ The full image is 5.497 GB uncompressed and approximately 2.278 GB compressed. T
 
 The owner verified Immich playback in desktop and phone browsers, including full-quality playback, GPS and known timezones. AI stitching looked better than optical flow in the tested footage. Insta360 Studio's JPEG showed the same subtle washed-out colors as the application's JPEG. A tested Studio match-source video was about twice the size of the SDK-default export with no obvious visual gain. P5 is an accidental black photograph and serves only as a technical fixture. Export defaults remain based on these practical tests.
 
-## Remaining release checks
+## Release readiness
 
-- Run the slim controller workflow on native ARM64 before publishing its multi-platform image.
-- Resolve security coverage for Alpine's `community` media packages and prepare versioned corresponding-source and notice archives. [Alpine maintenance and corresponding source](building.md#alpine-maintenance-and-corresponding-source)
-- Finish GitHub release packaging and publishing. The [build guide](building.md) records the artifact commands and intended GHCR manifest.
-- Verify live Immich scan integration, large transfers, and network filesystems in deployment. The UNC fixture trial used the existing desktop identity and a local controller mirror. A dedicated read-only SMB identity and a direct controller input mount remain unverified.
+The release controller uses Alpine 3.25. Both variants passed its local Compose and media suite on x86_64 WSL, with QEMU for ARM64. The Bookworm comparison above records the earlier Alpine 3.23 measurements. The release tooling now verifies SDK build inputs separately from the runtime outputs. Both SDK versions are hosted in the authorized private repository, with checksums pinned in the application manifest.
+
+The workflow can validate feature and release PRs, stage artifacts for the exact release commit, and publish reviewed drafts. The release remains pending. In addition to hosted rehearsal, the first public release requires GPU verification of the draft artifacts on native Linux and Windows, and version-specific corresponding sources and notices. [Release procedure](releasing.md)
+
+Live Immich notifications, large transfers and production network filesystem integration remain deployment checks. The UNC fixture trial used the existing desktop identity and a local controller mirror. A dedicated read-only SMB identity and a direct controller input mount remain unverified.
 
 Private development notes index detailed validation logs, measurements and fixture evidence.

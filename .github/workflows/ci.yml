@@ -1,0 +1,145 @@
+name: CI
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      extended:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  classify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      extended: ${{ steps.scope.outputs.extended }}
+    steps:
+      - id: scope
+        env:
+          EXTENDED: ${{ (github.event_name == 'workflow_dispatch' && inputs.extended) || (github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'release-please--branches--master' || startsWith(github.head_ref, 'release-please--branches--master--components--'))) }}
+        run: echo "extended=$EXTENDED" >> "$GITHUB_OUTPUT"
+
+  python:
+    name: Python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-fixtures
+      - run: |
+          uv run --locked python deploy/release/version.py
+          uv run --locked ruff check
+          uv run --locked pyright
+          uv run --locked pytest
+
+  windows:
+    name: Windows source tests
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: |
+          uv sync --locked --python 3.12
+          uv run --locked pytest tests/test_windows_controller.py tests/test_windows_worker.py
+
+  web:
+    name: Web build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web && npm run build --prefix web
+
+  workflows:
+    name: Workflow syntax
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  browser:
+    name: Chromium
+    needs: classify
+    if: needs.classify.outputs.extended == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-fixtures
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web && npm run build --prefix web
+      - working-directory: web
+        run: npx --no-install playwright install --with-deps chromium && npm test
+
+  controller:
+    name: Controller (${{ matrix.arch }})
+    needs: classify
+    if: needs.classify.outputs.extended == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-fixtures
+      - env:
+          ARCH: ${{ matrix.arch }}
+        run: bash deploy/release/linux-image.sh controller "$ARCH" 360-export-server:controller
+
+  required:
+    name: Required
+    if: always()
+    needs: [classify, python, windows, web, workflows, browser, controller]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          EXTENDED: ${{ needs.classify.outputs.extended }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          case "$EXTENDED" in
+            true) extended=success ;;
+            false) extended=skipped ;;
+            *) exit 1 ;;
+          esac
+          jq -e --arg extended "$extended" '
+            [.classify, .python, .windows, .web, .workflows] | all(.result == "success")
+          ' <<< "$RESULTS"
+          jq -e --arg extended "$extended" '
+            [.browser, .controller] | all(.result == $extended)
+          ' <<< "$RESULTS"

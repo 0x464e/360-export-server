@@ -4,13 +4,11 @@ These commands are for developers and artifact builders. Follow the [deployment 
 
 ## Release automation
 
-Release Please runs on pushes to `main` and uses Conventional Commit subjects to maintain a release pull request. Merging that pull request creates the Git tag and GitHub release. The first release is `v0.1.0`, with one version shared by the Python app, web app, and deployment artifacts. After the first version is built on GitHub, use feature branches for changes and keep Conventional Commit subjects on `main`.
-
-Before pushing the workflow, configure the `ACTIONS_PAT` Actions secret with a token scoped to this repository that can write contents, pull requests, and issue labels. This workflow manages versions, changelog, tags, and GitHub releases. Artifact build and publishing jobs are a separate step. [Release Please credentials](https://github.com/googleapis/release-please-action#github-credentials)
+Release Please manages the version, CHANGELOG and draft on `master`. Trusted hosted jobs build artifacts from the exact release commit. The [maintainer guide](releasing.md) covers GitHub settings, private SDK asset preparation, rehearsal, staging and publication.
 
 ## Linux images
 
-Build the slim controller without an SDK from the checkout. The same Alpine 3.23 target builds for either Linux platform. It uses uv-managed musl Python 3.12 and requires wheels for all locked runtime packages. Alpine provides FFmpeg, FFprobe, ExifTool and the CA bundle. The full image uses its own glibc Python build stage. Both images reuse the architecture-independent frontend built with Node and npm.
+Build the slim controller without an SDK from the checkout. The same Alpine 3.25 target builds for either Linux platform. It uses uv-managed musl Python 3.12 and requires wheels for all locked runtime packages. Alpine provides FFmpeg, FFprobe, ExifTool and the CA bundle. The full image uses its own glibc Python build stage. Both images reuse the architecture-independent frontend built with Node and npm.
 
 ```sh
 docker buildx build --load --platform linux/amd64 --target controller \
@@ -31,23 +29,15 @@ docker buildx build --load --platform linux/amd64 --target full --tag 360-export
 
 The full build uses Ubuntu 22.04 and compiles the C++ bridge against the supplied Linux SDK headers and libraries. It packages the Media and metadata runtime libraries with the model payload from the Debian package's `bin/models`. It excludes the separate camera-control library and checks that the models directory contains a nonempty model file. The SDK runtime has its own image layer, so a cached rebuild can reuse that layer when the bridge changes. The bridge gets its own library search path so that FFmpeg and Python load their normal system libraries. The compiler, SDK development files, example programs, and archives stay outside the runtime image. The slim Alpine controller excludes the worker, executor, and SDK bridge client.
 
-### Future GHCR manifest
+### Release Docker images
 
-Publish a single slim controller tag with `linux/amd64` and `linux/arm64` image manifests. The [slim controller workflow](../.github/workflows/controller.yml) builds and smoke-tests each target on a native runner with local outputs. Before enabling publishing, resolve the Alpine `community` security coverage and corresponding-source steps below. Use a Buildx builder that supports both platforms to create and inspect the index.
-
-```sh
-docker buildx build --platform linux/amd64,linux/arm64 --target controller \
-  --tag ghcr.io/0x464e/360-export-server:controller --push .
-docker buildx imagetools inspect ghcr.io/0x464e/360-export-server:controller
-```
-
-The full image has a separate `linux/amd64` release target. The two Windows ZIPs are x64. [Docker multi-platform build and push](https://docs.docker.com/build/building/multi-platform/)
+The release pipeline publishes the controller as a single Docker Hub tag with native `linux/amd64` and `linux/arm64` manifests. The full image is a separate `linux/amd64` target. Docker release tags use the application version and the `-controller` suffix for the slim image. The rolling tags are `latest` and `controller`.
 
 ### Alpine maintenance and corresponding source
 
-Alpine lists 3.23 as supported for `main` only. The controller's FFmpeg and ExifTool packages come from `community`, which normally receives support until the next stable release. Before public distribution, move to a branch with supported media packages and rerun both architecture checks, or establish who will supply and verify security updates for these packages and their dependencies. Use `--pull --no-cache` to pick up available base image and APK updates when validating a release build. [Alpine release branches](https://www.alpinelinux.org/releases/)
+Alpine 3.25 currently supports both repositories used by the controller. Check community security support when releasing and repeat native validation after upgrading the stable branch. Use `--pull --no-cache` to refresh base image and APK inputs for release preparation. [Alpine release branches](https://www.alpinelinux.org/releases/)
 
-For each exact controller image built for redistribution, retain its digest, package database, repositories, and FFmpeg build configuration. Run these commands with the matching image on its target platform.
+Release artifacts carry package inventories for their exact images. For local builds, retain the image digest, package database, repositories, and FFmpeg build configuration. Run these commands with the matching image on its target platform.
 
 ```sh
 image=360-export-server:controller-amd64
@@ -58,7 +48,13 @@ docker run --rm --entrypoint ffmpeg "$image" -buildconf > ffmpeg-build-amd64.txt
 
 In the APK database, `P:`, `V:`, `A:` and `L:` identify the package, version, architecture and license. Use its origin (`o:`) and aports commit (`c:`) to retrieve the exact packaging recipe, patches and build scripts. Use the recipe's source list and checksums to collect and verify the matching upstream inputs. Do this for both manifests, including the base packages and the applicable linked libraries. Retain the component-specific notices and license texts. [Alpine aports](https://gitlab.alpinelinux.org/alpine/aports) · [FFmpeg license information](https://ffmpeg.org/legal.html)
 
-Before pushing binaries, arrange equivalent access to the corresponding source specified by the applicable licenses. Host versioned source and notices archives alongside the release and link them from the image's GHCR description or release documentation. Identify the matching platform digests and keep the sources available with the binaries. The image includes common license texts under `/app/licenses` and keeps the APK inventory. Source and component notices are release assets, including for mirrored upstream inputs whose URLs may change. [Third-party notices](../THIRD_PARTY_NOTICES.md) · [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html)
+The full Ubuntu image inventory records binary and source package names and exact versions. Retrieve matching Ubuntu source packages using `apt-get source SOURCE=VERSION` with the appropriate `deb-src` pockets enabled. Retain the original tarballs and Debian packaging or obtain the exact historical source from the Ubuntu archive when a version has been superseded. The Windows inventories record installed tools, dependencies and FFmpeg build flags. Collect the matching Windows FFmpeg and linked library sources and build scripts, the ExifTool and bundled Perl sources, and the applicable notices from the supplied distributions. Include Python and native wheel source and notices wherever their terms require them. Collect the release SDK notices and verify that the final runtime bundles satisfy the vendor's redistribution terms. [Ubuntu package sources](https://launchpad.net/ubuntu) · [FFmpeg licensing](https://ffmpeg.org/legal.html)
+
+Before pushing binaries, arrange equivalent access to the corresponding source specified by the applicable licenses. Host versioned source and notices archives alongside the release and link them from the image's GHCR description or release documentation. Identify the matching platform digests and keep the sources available with the binaries. The image includes common license texts under `/app/licenses` and keeps the APK inventory. Source and component notices are release assets, including for mirrored upstream inputs whose URLs may change. The publish workflow requires their verified digests and a release review for the exact artifact receipts. [Third-party notices](../THIRD_PARTY_NOTICES.md) · [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html)
+
+## Official SDK downloads
+
+Request Media SDK 3.2.0 and InsMetaDataSDK 2.0.2 directly from Insta360 for each platform. In the combined Camera/Media SDK download, extract the Media SDK and InsMetaDataSDK inner archives into separate roots. Keep their directory structures and supplied notices. The Linux media root contains the Debian package beside `include/`. The Linux metadata root contains `include/` and `lib/libInsMetaDataSDK.so`. The Windows media root contains `include/`, `lib/MediaSDK.lib` and `bin/` with the SDK DLLs and `models/`. The Windows metadata root contains `include/`, `lib/InsMetaDataSDK.lib` and `bin/InsMetaDataSDK.dll`. The build commands use these directories directly. [Insta360 SDK downloads](https://onlinemanual.insta360.com/developer/en-us/resource/sdk)
 
 ## Portable Windows x64 ZIPs
 
@@ -96,6 +92,6 @@ uv run --locked python tests/compose_smoke.py --full --fixture /private/authoriz
 
 The slim smoke uses an isolated source worker to stream and publish an H.264 fixture, then checks that the job and publication survive restart. It checks the ELF architecture of Python, Pydantic, FFmpeg, FFprobe and Perl when given a platform. It also checks the musl runtime, non-root identity, absence of the SDK and local execution modules, and runs HEVC/AAC and JPEG metadata repair and full decoding using bundled tools. For a native ARM64 pre-release run, use an ARM64 Linux host or the workflow's `ubuntu-24.04-arm` runner. [GitHub-hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
-The full smoke uses the bundled SDK on a GPU host, copies the supplied fixture to scratch, and validates the produced media with full decode. Skip `--fixture` for a synthetic flat import that still checks SDK and models detection.
+The full smoke uses the bundled SDK on a GPU host, copies the supplied fixture to scratch, and validates the produced media with full decode. The hosted release job uses `--full --no-gpu` for synthetic flat publication with a bridge load and model availability check.
 
 The source-development entry point is `uv run --locked python -m export_server controller` after building the web app. Source tests and the synthetic smoke harness use host media tools. Packaged applications use their bundled tools. Public test fixtures are synthetic. Store SDK inputs, private test outputs, and built packages outside Git.

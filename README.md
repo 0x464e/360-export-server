@@ -9,7 +9,7 @@ A self-hosted application for turning Insta360 X5 and X6 recordings into validat
 | Standalone Windows ZIP | Windows x64 | Native controller, web UI, and built-in GPU worker. Extract the ZIP and open **Start 360-export-server.cmd**. |
 | Worker-only Windows ZIP | Windows x64 | External Windows GPU worker. Extract the ZIP and open **Start worker.cmd**. |
 
-See [deployment](docs/deployment.md) for running the artifacts and [building from source](docs/building.md) for assembling them locally. GitHub Actions defines slim-controller checks for both Linux architectures. Automated release packaging and publishing are a separate milestone.
+Get the [Compose and portable Windows downloads](https://github.com/0x464e/360-export-server/releases/latest) when the release is available. The [deployment guide](docs/deployment.md) covers prebuilt packages. See [building](docs/building.md) for builds from vendor SDK downloads and [releasing](docs/releasing.md) for maintainership.
 
 ## Configure an isolated library
 
