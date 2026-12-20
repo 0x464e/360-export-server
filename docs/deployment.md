@@ -2,7 +2,7 @@
 
 ## Choose a Linux image
 
-Use the slim controller when all jobs go to external workers. The image includes Python, the web interface, and the media tools used for validation and publication. It exposes no local worker and cannot execute local jobs.
+Use the slim controller on Linux amd64 or ARM64 when all jobs go to external workers. The image includes Python, the web interface, and the media tools used for validation and publication. It exposes no local worker and cannot execute local jobs. An ARM64 controller can use a separate x64 rendering worker.
 
 Use the full Linux x64 image for local GPU rendering, a mixed installation, or a Linux worker connected to a separate controller. It includes the Media SDK, metadata SDK, models, bridge, Python, and validation tools. A rendering host needs a supported NVIDIA GPU, driver, and NVIDIA Container Toolkit. [NVIDIA setup guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 

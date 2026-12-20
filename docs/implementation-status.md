@@ -21,6 +21,21 @@ The project is named `360-export-server`. The app code is MIT-licensed, and the 
 
 The packaged run passed 37 Linux Python tests and 10 targeted native Windows tests. The Linux suite skipped the Windows data-protection test and the opt-in source SDK test. Ruff, Pyright, the production web build and the Chromium workflow passed. The two Linux images were approximately 714 MB and 5.5 GB on disk. The Windows ZIP was approximately 1.11 GB.
 
+## Slim controller on Linux ARM64
+
+The existing `controller` target built for both platforms with the same Dockerfile and locks and without SDK build contexts. The Node, Ubuntu, uv and Debian images used by this target publish both platform variants. The build used the locked ARM64 Pydantic wheel and ARM64 frontend tool packages. Debian supplies native FFmpeg, FFprobe and Perl, with ExifTool packaged as an architecture-independent Perl program. Both images ran Python 3.12.13, FFmpeg and FFprobe 5.1.9, and ExifTool 12.57. [uv platform support](https://docs.astral.sh/uv/reference/policies/platforms/) · [Debian FFmpeg](https://packages.debian.org/bookworm/ffmpeg) · [Debian ExifTool](https://packages.debian.org/bookworm/libimage-exiftool-perl)
+
+| Slim image | Docker size (uncompressed) | Compose smoke |
+| --- | ---: | --- |
+| `linux/amd64` | 713,570,252 bytes | Passed on x86_64 Linux |
+| `linux/arm64` | 654,835,898 bytes | Passed under QEMU on x86_64 WSL Linux |
+
+The smoke checked the web page and JavaScript, the ELF architecture of the native runtime files, and the absence of the SDK and local execution modules. The ARM64 filesystem inventory confirmed that the vendor runtime, bridge and models were absent. ExifTool in the ARM64 image independently read dimensions from a synthetic JPEG.
+
+An enrolled amd64 host worker streamed a synthetic MP4 through each controller. Both controllers performed their own probe, full decode and digest checks, published matching bytes with a validated media record, and preserved the job and sole publication across Compose recreation. Ruff, Pyright, the production web build and the Chromium workflow passed. The source pytest suite passed 40 tests with four platform or opt-in skips.
+
+The ARM64 result verifies emulated Linux userspace. A native ARM64 Compose run is the pre-release follow-up. The [build guide](building.md) records the local checks, future runner command and intended GHCR index.
+
 ## Linux image size audit
 
 The full image is 5.497 GB uncompressed and its layer tars total about 2.278 GB with gzip level 6. The required Linux OpenCV binary accounts for 2.224 GB and contains 1.922 GB of CUDA kernels. The Windows worker ZIP unpacks to 2.744 GB with a different SDK library layout. See the [package measurements](image-size.md).

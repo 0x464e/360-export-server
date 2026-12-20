@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -14,12 +15,36 @@ import httpx
 from conftest import process, wait_for
 
 HEADERS = {"X-Export360-Request": "1"}
+SLIM_CHECK = r"""
+import subprocess
+import sys
+from importlib.util import find_spec
+from pathlib import Path
+
+for module in ("worker", "executor", "sdk_worker", "windows_runtime", "windows_controller", "windows_worker"):
+    assert find_spec(f"export_server.{module}") is None, module
+assert not Path("/opt/360-export-server/sdk").exists()
+
+if sys.argv[1]:
+    from pydantic_core import _pydantic_core
+
+    machine = {"linux/amd64": 62, "linux/arm64": 183}[sys.argv[1]]
+    for binary in (sys.executable, "/usr/bin/ffmpeg", "/usr/bin/ffprobe", "/usr/bin/perl", _pydantic_core.__file__):
+        with Path(binary).open("rb") as stream:
+            header = stream.read(20)
+        assert header.startswith(b"\x7fELF\x02\x01"), binary
+        assert int.from_bytes(header[18:20], "little") == machine, binary
+    print(f"{sys.argv[1]} ELF binaries verified")
+subprocess.run(["exiftool", "-ver"], check=True)
+"""
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--full", action="store_true", help="check the SDK-included image on a Linux GPU host")
     parser.add_argument("--image", help="override the local image tag")
+    parser.add_argument("--platform", choices=("linux/amd64", "linux/arm64"),
+                        help="select the Compose platform and check the slim image's native binaries")
     parser.add_argument("--fixture", type=Path, help="copy an authorized INSV or INSP into the isolated run")
     options = parser.parse_args()
     fixture = options.fixture.resolve(strict=True) if options.fixture else None
@@ -52,6 +77,8 @@ def main():
             "EXPORT360_LIBRARY_PARENT": str(destination),
             "EXPORT360_ADMIN_PASSWORD": "compose-fixture-password",
         }
+        if options.platform:
+            env["DOCKER_DEFAULT_PLATFORM"] = options.platform
         compose_files = ["-f", "compose.yaml", "-f", "deploy/compose.gpu.yaml"] if options.full else []
 
         def compose(*args):
@@ -83,7 +110,9 @@ def main():
                 configured = client.get("/api/settings").json()
                 assert not configured["configured"]
                 assert all(configured["paths"][key] == "available" for key in ("input", "output", "staging")), configured["paths"]
-                assert client.get("/").status_code == 200
+                page = client.get("/").raise_for_status()
+                script = re.search(r'<script[^>]+src="(/assets/[^"]+)"', page.text)
+                assert script and client.get(script[1]).raise_for_status().content
                 config = configured["values"]
                 assert config["local_worker"] == options.full
                 config["stable_seconds"] = 0
@@ -99,10 +128,8 @@ def main():
                         timeout=40,
                     )
                 else:
-                    compose("exec", "-T", "server", "/opt/venv/bin/python", "-c",
-                            "from importlib.util import find_spec; from pathlib import Path; "
-                            "assert find_spec('export_server.worker') is None; "
-                            "assert not Path('/opt/360-export-server/sdk').exists()")
+                    compose("exec", "-T", "server", "/opt/venv/bin/python", "-c", SLIM_CHECK,
+                            options.platform or "")
                     assert not client.get("/api/workers").json()
                     enrollment = client.post("/api/workers", json={"name": "Fixture worker"},
                                              headers=HEADERS).raise_for_status().json()
@@ -119,7 +146,11 @@ def main():
                     run_job(client, source_id, target)
                     assert output.stat().st_size
                 else:
-                    run_job(client, source_id, target, confirm_flat=True)
+                    job = run_job(client, source_id, target, confirm_flat=True)
+                    assert job["media"] == {
+                        "width": 128, "height": 72, "fps": "30", "seconds": 1.0,
+                        "codec": "mpeg4", "projection": "flat",
+                    }, job
                     assert source.read_bytes() == output.read_bytes()
                 before = output.stat().st_ino
                 client.post("/api/shutdown", headers=HEADERS).raise_for_status()

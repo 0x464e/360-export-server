@@ -4,11 +4,16 @@ These commands are for developers and artifact builders. Follow the [deployment 
 
 ## Linux images
 
-Build the slim controller without an SDK from the checkout.
+Build the slim controller without an SDK from the checkout. The same target builds for either Linux platform and installs the locked Python packages for that platform.
 
 ```sh
-docker buildx build --load --target controller --tag 360-export-server:controller .
+docker buildx build --load --platform linux/amd64 --target controller \
+  --tag 360-export-server:controller-amd64 .
+docker buildx build --load --platform linux/arm64 --target controller \
+  --tag 360-export-server:controller-arm64 .
 ```
+
+Load the variant matching the Docker host. For the default Compose configuration, build with the same platform flag and `--tag 360-export-server:controller`, or set `EXPORT360_IMAGE` to the platform-specific tag. Building and running a non-native variant requires a builder and Docker host with emulation already available. [Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
 
 For the full x64 image, extract the Media SDK 3.2.0 and the InsMetaDataSDK 2.0.2 into separate private directories. Use the Media SDK root containing `include/` and `MediaSDK-3.2.0-linux-amd64.deb` and the metadata SDK root containing `include/` and `lib/libInsMetaDataSDK.so`. The inputs are separate named build contexts and stay outside the ordinary source context. [Docker build contexts](https://docs.docker.com/build/concepts/context/)
 
@@ -19,6 +24,18 @@ docker buildx build --load --platform linux/amd64 --target full --tag 360-export
 ```
 
 The full build uses Ubuntu 22.04 and compiles the C++ bridge against the supplied Linux SDK headers and libraries. It packages the Media and metadata runtime libraries with the model payload from the Debian package's `bin/models`. It excludes the separate camera-control library and checks that the models directory contains a nonempty model file. The SDK runtime has its own image layer, so a cached rebuild can reuse that layer when the bridge changes. The bridge gets its own library search path so that FFmpeg and Python load their normal system libraries. The compiler, SDK development files, example programs, and archives stay outside the runtime image. The lightweight Debian controller also excludes the worker, executor, and SDK bridge client.
+
+### Future GHCR manifest
+
+Publish a single slim controller tag with `linux/amd64` and `linux/arm64` image manifests. Once release publishing is enabled, use a Buildx builder that supports both platforms to create and inspect the index.
+
+```sh
+docker buildx build --platform linux/amd64,linux/arm64 --target controller \
+  --tag ghcr.io/0x464e/360-export-server:controller --push .
+docker buildx imagetools inspect ghcr.io/0x464e/360-export-server:controller
+```
+
+The full image has a separate `linux/amd64` release target. The two Windows ZIPs are x64. [Docker multi-platform build and push](https://docs.docker.com/build/building/multi-platform/)
 
 ## Portable Windows x64 ZIPs
 
@@ -49,10 +66,13 @@ uv run --locked pytest
 uv run --locked ruff check
 uv run --locked pyright
 npm ci --prefix web && npm run build --prefix web
-uv run --locked python tests/compose_smoke.py
+uv run --locked python tests/compose_smoke.py --platform linux/amd64 --image 360-export-server:controller-amd64
+uv run --locked python tests/compose_smoke.py --platform linux/arm64 --image 360-export-server:controller-arm64
 uv run --locked python tests/compose_smoke.py --full --fixture /private/authorized-fixture.insp
 ```
 
-The first Compose smoke command uses the slim image and an isolated source worker to check remote publication and restart. The full command uses the bundled SDK on a GPU host, copies the supplied fixture to scratch, and validates the produced media with full decode. Skip `--fixture` for a synthetic flat import that still checks SDK and models detection.
+The slim smoke uses an isolated source worker to check remote publication and restart. The selected platform checks the ELF architecture of the controller's Python, Pydantic extension, FFmpeg, FFprobe, and Perl. Each slim run also launches ExifTool and checks that the SDK directory and local execution modules are absent. For a native ARM64 pre-release run, use an ARM64 Linux host or an `ubuntu-24.04-arm` runner with Docker Compose, uv and FFmpeg. Build and smoke-test the ARM64 variant on that runner. [GitHub-hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
+The full smoke uses the bundled SDK on a GPU host, copies the supplied fixture to scratch, and validates the produced media with full decode. Skip `--fixture` for a synthetic flat import that still checks SDK and models detection.
 
 The source-development entry point is `uv run --locked python -m export_server controller` after building the web app. Only the source-development environment needs host media tools. Public test fixtures are synthetic. Store SDK inputs, private test outputs, and built packages outside Git.
