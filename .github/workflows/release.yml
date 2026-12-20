@@ -1,5 +1,8 @@
 name: Release artifacts
 on:
+  push:
+    branches: [master]
+    paths: [.github/workflows/release.yml]
   workflow_call:
     inputs:
       mode: {type: string, required: true}
@@ -28,7 +31,7 @@ concurrency:
 
 jobs:
   plan:
-    if: github.repository == '0x464e/360-export-server' && github.ref == 'refs/heads/master'
+    if: inputs.mode != '' && github.repository == '0x464e/360-export-server' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
