@@ -60,33 +60,15 @@ Optional values `EXPORT360_GPU_MIN_FREE_MIB` and `EXPORT360_GPU_ID` set a free V
 
 ## Standalone Windows app
 
-Extract the standalone x64 ZIP and double-click **Start 360-export-server.cmd**. The controller starts with its local worker enabled and opens the existing web UI at [the local controller](http://127.0.0.1:8000). Use the administrator password shown in the console. The ZIP includes the runtime, SDK, and media tools. Local GPU rendering needs a supported GPU and Windows driver.
-
-In **Settings**, enter the recordings folder and two existing folders for the viewing library and private staging. Keep the recordings read-only. Use a single local NTFS volume for the library and staging, and keep both separate from recordings. Shared and network publication filesystems require their own hard-link and recovery verification.
-
-Use **Finish and stop server** in **History** to drain and stop the app. Select **Resume queue** after restarting. The catalog and administrator password are under `%LOCALAPPDATA%\360-export-server\controller`, so extracting an update to a new folder preserves them. For another local port or to open the browser yourself, run `"Start 360-export-server.cmd" --port 8001 --no-browser` from Command Prompt. Use the HTTPS setup above if other machines need to connect.
+Extract the standalone x64 ZIP and follow its [included quickstart](../deploy/windows-controller.md). It covers the launcher, local library setup, stopping the application and updating the package. Local rendering needs a supported NVIDIA GPU and Windows driver. Follow the [HTTPS setup](#network-access) if other machines need to connect.
 
 ## External Windows worker
 
-Extract the complete x64 ZIP and double-click **Start worker.cmd**. Enter the controller's HTTPS URL, worker ID and token when prompted. Later launches use the saved enrollment. Use **Configure worker.cmd** to replace enrollment and start a worker with the new details. Stop any running worker before reconfiguring. Ctrl+C drains the worker.
-
-The ZIP includes native Python, locked dependencies, FFmpeg, FFprobe, ExifTool, the bridge, the SDK and the models. Use a supported NVIDIA GPU and compatible Windows driver. The launcher finds its tools inside the extracted folder.
-
-The worker stores `worker.json`, any optional `mappings.json`, and `scratch` under `%LOCALAPPDATA%\360-export-server`. The token is protected for the current Windows user using Windows data protection. Updates can be extracted to a new folder and reuse the saved enrollment. Keep space under `scratch` for the largest input and result.
-
-For real UNC reads with HTTPS result return, use a dedicated read-only Windows identity and save `mappings.json` in that local app data directory. The key must match the controller's input storage ID.
-
-```json
-{
-  "recordings": "\\\\nas\\camera-test-fixtures"
-}
-```
-
-The controller needs its own read-only view of the same relative paths and file versions. Use a host mount the Docker daemon can traverse and container UID 1000 can read. The [mapping example](../deploy/worker-mappings.windows.json) also shows a separate shared-staging route.
+Extract the worker x64 ZIP and follow its [included quickstart](../deploy/windows-worker.md) for enrollment, stopping, and optional SMB input mapping. For UNC reads, use a dedicated read-only Windows identity. A containerized controller needs a mount its Docker daemon can traverse and container UID 1000 can read. The [mapping example](../deploy/worker-mappings.windows.json) also shows a separate shared-staging route.
 
 ## Settings and moving storage
 
-Precedence is application defaults, saved UI values, optional JSON file named by `EXPORT360_CONFIG`, then `EXPORT360_<FIELD>` environment overrides. [The sample config](../deploy/settings.example.json) uses placeholders. External values are marked as deployment-managed in the UI. Restart the controller for external changes and SDK runtime changes. Queue plans keep their saved profile and routing policies.
+Precedence is application defaults, saved UI values, optional JSON file named by `EXPORT360_CONFIG`, then `EXPORT360_<FIELD>` environment overrides. [The sample config](../deploy/settings.example.json) uses placeholders. External values are marked as deployment-managed in the UI. Restart the controller to apply external changes. Queue plans keep their saved profile and routing policies.
 
 Keep the logical storage ID and the relative directory structure when remounting. You can configure a matching short identity string in a manually created `.stitch-root` marker on the input filesystem **before** its first scan. This lets a controller recognize that same root across mount identity changes. The controller reads the marker. Without a marker the catalog keys the root to its filesystem identity and treats a new identity as an outage. A verified marker can establish healthy storage when the last original has legitimately been removed.
 

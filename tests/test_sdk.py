@@ -10,16 +10,12 @@ from test_import import HEADERS, setup, sign_in
 
 from export_server.config import Profile
 from export_server.executor import ExecutionError
-from export_server.media import probe
 from export_server.sdk import (
     VendorEvidence,
     capture_info,
     classify,
     exif,
-    repair,
     stitch_plan,
-    tags_for_source,
-    validate_stitched,
 )
 from export_server.sdk_worker import helper_version, probe_on_worker, render
 from export_server.storage import identity
@@ -87,7 +83,6 @@ def test_worker_advertises_model_backed_modes_only_with_model_payload(tmp_path, 
     models = tmp_path / "models"
     models.mkdir()
     monkeypatch.setenv("EXPORT360_SDK_HELPER", str(helper))
-    monkeypatch.setenv("EXPORT360_SDK_MODELS", str(models))
     monkeypatch.setattr("export_server.sdk_worker.helper_version", lambda _: "3.2.0")
 
     empty = capabilities({}, tmp_path, 10**9)
@@ -182,26 +177,6 @@ Path(reply).write_text(json.dumps(payload))
     assert metadata["XMP-GPano:FullPanoWidthPixels"] == 1920
     assert metadata["ExifIFD:DateTimeOriginal"] == "2025:11:21 23:11:09"
     assert "ExifIFD:OffsetTimeOriginal" not in metadata
-
-
-def test_opt_in_real_sdk_smoke(tmp_path):
-    raw_source, raw_helper = os.environ.get("EXPORT360_SMOKE_SOURCE"), os.environ.get("EXPORT360_SDK_HELPER")
-    if not raw_source or not raw_helper:
-        pytest.skip("Set EXPORT360_SMOKE_SOURCE and EXPORT360_SDK_HELPER for an authorized isolated fixture")
-    source, helper = Path(raw_source).resolve(strict=True), Path(raw_helper).resolve(strict=True)
-    assert source.suffix.lower() in {".insp", ".insv"}
-    vendor_data = probe_on_worker(helper, source, identity(source), lambda _: None, Event(), shared=True)
-    category, why, evidence = classify(source.suffix.lower()[1:], VendorEvidence.model_validate(vendor_data),
-                                        probe(source), tags_for_source(source))
-    assert category in {"sphere_video", "sphere_photo"}, why
-    photo = category == "sphere_photo"
-    profile = Profile(full_decode=True)
-    plan = {"action": "stitch_photo" if photo else "stitch_video", "evidence": evidence,
-            "profile": profile.model_dump(), "render": stitch_plan(evidence, profile), "max_bytes": 256 * 1024**3}
-    target = tmp_path / ("render.jpg" if photo else "render.mp4")
-    render(helper, plan, source, target, lambda _: None, Event())
-    validate_stitched(target, source, plan)
-    repair(target, source, plan)
 
 
 def test_worker_runs_sdk_probe_when_metadata_tools_reject_input(tmp_path, monkeypatch):

@@ -42,7 +42,7 @@ The full image has a separate `linux/amd64` release target. The two Windows ZIPs
 Use an x64 Visual Studio developer PowerShell with Desktop development with C++, CMake, and uv. Supply private extractions of the Windows Media SDK 3.2.0 and InsMetaDataSDK 2.0.2. Also supply the official Windows x64 Python embeddable ZIP, the FFmpeg directory containing `ffmpeg.exe` and `ffprobe.exe`, and the Windows ExifTool directory with its companion files. Use redistributable tool builds and include their licenses, notices, and corresponding source information in the tool notices directory. [Python's embeddable distribution](https://docs.python.org/3/using/windows.html#the-embeddable-package) · [FFmpeg license information](https://ffmpeg.org/legal.html)
 
 ```powershell
-.\deploy\build-windows-worker.ps1 `
+.\deploy\build-windows-package.ps1 `
   -MediaSdk C:\private\media-sdk `
   -MetadataSdk C:\private\metadata-sdk `
   -PythonZip C:\private\python-embed-amd64.zip `
@@ -52,7 +52,7 @@ Use an x64 Visual Studio developer PowerShell with Desktop development with C++,
   -OutputZip C:\private\360-export-worker-win-x64.zip
 ```
 
-The build compiles a fresh x64 Release bridge, stages it alongside the SDK's DLLs and models, installs the locked Python packages, and checks the packaged bridge and media tools before writing the ZIP. The bridge uses Microsoft's mutex compatibility definition for the SDK's bundled MSVC runtime. [Microsoft STL changelog](https://github.com/microsoft/STL/wiki/Changelog#vs-2022-1710)
+Both ZIPs are assembled by the same builder. It compiles the x64 Release bridge, stages the SDK DLLs and models alongside it, installs the locked Python packages, and checks the package before writing the ZIP. The bridge uses Microsoft's mutex compatibility definition for the SDK's bundled MSVC runtime. [Microsoft STL changelog](https://github.com/microsoft/STL/wiki/Changelog#vs-2022-1710)
 
 Extract the result to a new directory and run `python\python.exe -m export_server.windows_worker --diagnostics` from that directory to check the packaged installation. Open **Start worker.cmd** for the worker itself.
 
@@ -75,4 +75,4 @@ The slim smoke uses an isolated source worker to check remote publication and re
 
 The full smoke uses the bundled SDK on a GPU host, copies the supplied fixture to scratch, and validates the produced media with full decode. Skip `--fixture` for a synthetic flat import that still checks SDK and models detection.
 
-The source-development entry point is `uv run --locked python -m export_server controller` after building the web app. Only the source-development environment needs host media tools. Public test fixtures are synthetic. Store SDK inputs, private test outputs, and built packages outside Git.
+The source-development entry point is `uv run --locked python -m export_server controller` after building the web app. Source tests and the synthetic smoke harness use host media tools. Packaged applications use their bundled tools. Public test fixtures are synthetic. Store SDK inputs, private test outputs, and built packages outside Git.

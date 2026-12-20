@@ -70,7 +70,7 @@ COPY export_server/*.py /app/export_server/
 COPY export_server/migrations/*.sql /app/export_server/migrations/
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 EXPORT360_STATE=/state EXPORT360_WEB=/app/web/dist \
     EXPORT360_WORKER_SCRATCH=/scratch \
-    EXPORT360_SDK_HELPER=/opt/360-export-server/sdk/stitch-sdk-bridge EXPORT360_SDK_MODELS=/opt/360-export-server/sdk/models
+    EXPORT360_SDK_HELPER=/opt/360-export-server/sdk/stitch-sdk-bridge
 WORKDIR /app
 USER exporter
 EXPOSE 8000

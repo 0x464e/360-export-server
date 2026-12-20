@@ -7,7 +7,7 @@
 
 The worker includes its own Python, media tools, and SDK. For GPU rendering, use a supported NVIDIA GPU and a compatible driver. The controller handles validation and final publication.
 
-Later starts use your saved enrollment. The worker stores the token with Windows current-user data protection under `%LOCALAPPDATA%\360-export-server`. Use **Configure worker.cmd** to replace enrollment and start a worker with the new details. Stop any running worker before reconfiguring. Press Ctrl+C in the worker window to finish the current assignment and stop.
+Later starts use your saved enrollment. The worker stores the token with Windows current-user data protection under `%LOCALAPPDATA%\360-export-server`. Extract updates into a new folder to reuse that enrollment. Use **Configure worker.cmd** to replace enrollment and start a worker with the new details. Stop any running worker before reconfiguring. Press Ctrl+C in the worker window to finish the current assignment and stop.
 
 Inputs and results stream through the controller by default. To read directly from an SMB share, create `mappings.json` in the same local app data directory. Use the controller's storage ID and the worker's UNC path.
 

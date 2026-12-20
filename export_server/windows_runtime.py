@@ -10,7 +10,6 @@ def configure_runtime() -> Path:
     root = Path(sys.executable).resolve().parent.parent
     sdk = root / "sdk"
     os.environ["EXPORT360_SDK_HELPER"] = str(sdk / "stitch-sdk-bridge.exe")
-    os.environ["EXPORT360_SDK_MODELS"] = str(sdk / "models")
     os.environ["EXPORT360_MEDIA_BIN"] = str(root / "tools")
     return root
 

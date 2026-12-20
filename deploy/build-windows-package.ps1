@@ -10,6 +10,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not [Environment]::Is64BitProcess) { throw 'Use an x64 Visual Studio developer shell.' }
+$cmake = Get-Command cmake.exe -ErrorAction SilentlyContinue
+if (-not $cmake) { throw 'Open an x64 Visual Studio developer shell with CMake available.' }
+
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $media = (Resolve-Path -LiteralPath $MediaSdk).Path
 $metadata = (Resolve-Path -LiteralPath $MetadataSdk).Path
@@ -63,7 +67,7 @@ try {
 
     $requirements = Join-Path $workspace 'requirements.txt'
     & uv export --locked --no-dev --no-emit-project --output-file $requirements
-    if ($LASTEXITCODE -ne 0) { throw 'Could not export locked worker dependencies.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Could not export locked dependencies.' }
     & uv pip install --python $pythonExe --target $packages --only-binary=:all: --require-hashes --no-deps -r $requirements
     if ($LASTEXITCODE -ne 0) { throw 'Could not install locked worker dependencies into the ZIP.' }
     Copy-Item -Path (Join-Path $root 'export_server\*.py') -Destination $source
@@ -77,7 +81,12 @@ try {
     }
     Copy-Item -LiteralPath $notices -Destination (Join-Path $bundle 'tool-notices') -Recurse
 
-    $bridge = & (Join-Path $PSScriptRoot 'build-bridge.ps1') -MediaSdk $media -MetadataSdk $metadata -BuildDir (Join-Path $workspace 'bridge')
+    $bridgeBuild = Join-Path $workspace 'bridge'
+    & $cmake.Source -S (Join-Path $root 'native') -B $bridgeBuild -A x64 "-DMEDIA_SDK_ROOT=$media" "-DMETADATA_SDK_ROOT=$metadata" | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'SDK bridge configuration failed.' }
+    & $cmake.Source --build $bridgeBuild --config Release | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'SDK bridge build failed.' }
+    $bridge = Join-Path $bridgeBuild 'Release\stitch-sdk-bridge.exe'
     # Preserve the SDK's app-local DLL layout. Keep these DLLs away from Python and the media tools.
     Get-ChildItem -LiteralPath $mediaBin -File -Filter '*.dll' |
         Where-Object { $_.Name -notin @('CameraSDK.dll', 'InsMetaDataSDK.dll') } | Copy-Item -Destination $sdk

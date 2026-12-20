@@ -5,7 +5,7 @@
 3. In **Settings**, enter the recordings folder and two existing folders for the viewing library and private staging. Keep all three disjoint. Use the same local NTFS volume for the library and staging so the app can publish without overwriting existing files.
 4. Select a recording, choose **Local**, and queue a probe or export.
 
-The package includes the application, its local worker, Python, the media tools, and the Insta360 SDK. Local panorama rendering needs a supported GPU and driver. Keep your originals read-only.
+The package includes the application, its local worker, Python, the media tools, and the Insta360 SDK. Local panorama rendering needs a supported NVIDIA GPU and driver. Keep your originals read-only.
 
 Use **Finish and stop server** in **History** to finish active work and close the app. On restart select **Resume queue** when ready. The catalog and administrator password are stored under `%LOCALAPPDATA%\360-export-server\controller`. Extracting an update into a new folder uses the same catalog.
 

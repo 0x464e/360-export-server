@@ -81,10 +81,6 @@ def probe_on_worker(helper: Path | None, source: Path, expected: dict, pulse: He
         raise ExecutionError("input") from exc
 
 
-def models_path(helper: Path) -> Path:
-    return Path(os.environ.get("EXPORT360_SDK_MODELS", str(helper.parent / "models"))).resolve()
-
-
 def has_models(directory: Path) -> bool:
     try:
         return any(model.is_file() and model.stat().st_size > 0 for model in directory.glob("*.ins"))
@@ -106,7 +102,7 @@ def render(helper: Path | None, manifest: dict, source: Path, result: Path, puls
         check_gpu()
     reserve(result.parent, min(manifest["max_bytes"], plan["estimated_bytes"] or 128 * 1024**2))
     photo = manifest["action"] == "stitch_photo"
-    models = models_path(helper)
+    models = helper.parent / "models"
     if (profile.stitch == "ai" or profile.flowstate) and not has_models(models):
         raise ExecutionError("unsupported")
     with tempfile.TemporaryDirectory() as temp:

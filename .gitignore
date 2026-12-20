@@ -1,4 +1,5 @@
 .local/
+.idea/
 .venv/
 .env
 .env.*
