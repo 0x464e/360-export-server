@@ -2,6 +2,12 @@
 
 These commands are for developers and artifact builders. Follow the [deployment guide](deployment.md) to use the finished artifacts.
 
+## Release automation
+
+Release Please runs on pushes to `main` and uses Conventional Commit subjects to maintain a release pull request. Merging that pull request creates the Git tag and GitHub release. The first release is `v0.1.0`, with one version shared by the Python app, web app, and deployment artifacts. After the first version is built on GitHub, use feature branches for changes and keep Conventional Commit subjects on `main`.
+
+Before pushing the workflow, configure the `ACTIONS_PAT` Actions secret with a token scoped to this repository that can write contents, pull requests, and issue labels. This workflow manages versions, changelog, tags, and GitHub releases. Artifact build and publishing jobs are a separate step. [Release Please credentials](https://github.com/googleapis/release-please-action#github-credentials)
+
 ## Linux images
 
 Build the slim controller without an SDK from the checkout. The same target builds for either Linux platform and installs the locked Python packages for that platform.
