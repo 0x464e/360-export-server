@@ -2,11 +2,18 @@ name: Release Please
 on:
   push:
     branches: [master]
+  workflow_dispatch:
+    inputs:
+      commit:
+        type: string
+        description: Exact master commit for a read-only SDK acquisition rehearsal
+        required: true
 
 permissions: {}
 
 jobs:
   version:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -25,11 +32,16 @@ jobs:
 
   stage:
     needs: version
-    if: needs.version.outputs.created == 'true'
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/master' &&
+          ((github.event_name == 'workflow_dispatch' && needs.version.result == 'skipped') ||
+           (github.event_name == 'push' && needs.version.result == 'success' && needs.version.outputs.created == 'true')) }}
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
     with:
-      mode: stage
-      commit: ${{ needs.version.outputs.sha }}
+      mode: ${{ github.event_name == 'workflow_dispatch' && 'sdk-check' || 'stage' }}
+      commit: ${{ github.event_name == 'workflow_dispatch' && inputs.commit || needs.version.outputs.sha }}
       tag: ${{ needs.version.outputs.tag }}
+    secrets:
+      SDK_REPO_TOKEN: ${{ secrets.SDK_REPO_TOKEN }}
