@@ -1,5 +1,17 @@
 name: Release artifacts
 on:
+  workflow_call:
+    secrets:
+      SDK_REPO_TOKEN:
+        required: true
+      # Keep the publish-only environment secret visible to the workflow linter.
+      # Release Please does not pass this secret or request publication.
+      DOCKERHUB_TOKEN:
+        required: false
+    inputs:
+      mode: {type: string, required: true}
+      commit: {type: string, required: false}
+      tag: {type: string, required: false}
   workflow_dispatch:
     inputs:
       mode:
@@ -49,7 +61,7 @@ jobs:
               gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' | grep -Fx true
               [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$sha" ]]
               ;;
-            rehearse|controller)
+            rehearse|controller|sdk-check)
               [[ -z "$RELEASE_TAG" ]]
               sha=$REQUESTED_SHA
               ;;
@@ -64,7 +76,7 @@ jobs:
           echo "Mode: $MODE. Building $version from $sha." >> "$GITHUB_STEP_SUMMARY"
 
   controller:
-    if: inputs.mode != 'publish'
+    if: inputs.mode != 'publish' && inputs.mode != 'sdk-check'
     needs: plan
     name: Package controller (${{ matrix.arch }})
     strategy:
@@ -104,7 +116,7 @@ jobs:
             --target "controller-$ARCH" --image 360-export-server:controller --directory "$RUNNER_TEMP/stage"
 
   full:
-    if: inputs.mode == 'stage' || inputs.mode == 'rehearse'
+    if: inputs.mode == 'stage' || inputs.mode == 'rehearse' || inputs.mode == 'sdk-check'
     needs: plan
     name: Package full Linux image
     runs-on: ubuntu-24.04
@@ -127,21 +139,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 deploy/release/artifacts.py check "$RELEASE_TAG" "$RELEASE_SHA" --target full-amd64
       - name: Check runner workspace
-        if: steps.receipt.outputs.ready != 'true'
+        if: inputs.mode != 'sdk-check' && steps.receipt.outputs.ready != 'true'
         run: |
           # These unused toolchains are preinstalled on this disposable hosted runner.
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h "$RUNNER_TEMP"
           test "$(df --output=avail -BG "$RUNNER_TEMP" | tail -1 | tr -dc '0-9')" -ge 20
-      - if: steps.receipt.outputs.ready != 'true'
+      - if: inputs.mode != 'sdk-check' && steps.receipt.outputs.ready != 'true'
         uses: ./.github/actions/linux-fixtures
       - name: Download verified private SDK assets
         if: steps.receipt.outputs.ready != 'true'
         env:
           GH_TOKEN: ${{ secrets.SDK_REPO_TOKEN }}
-        run: python3 deploy/release/sdk_inputs.py download linux-amd64 "$RUNNER_TEMP/sdk-archives"
+        run: |
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::SDK_REPO_TOKEN is missing. Check the sdk-build environment and the reusable workflow secret mapping."
+            exit 1
+          fi
+          python3 deploy/release/sdk_inputs.py download linux-amd64 "$RUNNER_TEMP/sdk-archives"
       - name: Build and verify the full image without a GPU
-        if: steps.receipt.outputs.ready != 'true'
+        if: inputs.mode != 'sdk-check' && steps.receipt.outputs.ready != 'true'
         run: |
           python3 deploy/release/sdk_inputs.py extract linux-amd64 "$RUNNER_TEMP/sdk-archives" "$RUNNER_TEMP/sdk"
           rm -rf "$RUNNER_TEMP/sdk-archives"
@@ -155,7 +172,7 @@ jobs:
             --target full-amd64 --image 360-export-server:full --directory "$RUNNER_TEMP/stage"
 
   windows:
-    if: inputs.mode == 'stage' || inputs.mode == 'rehearse'
+    if: inputs.mode == 'stage' || inputs.mode == 'rehearse' || inputs.mode == 'sdk-check'
     needs: plan
     name: Package Windows x64 ZIPs
     runs-on: windows-2025
@@ -178,7 +195,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.12 python deploy/release/artifacts.py check $env:RELEASE_TAG $env:RELEASE_SHA --target windows-x64
-      - if: steps.receipt.outputs.ready != 'true'
+      - if: inputs.mode != 'sdk-check' && steps.receipt.outputs.ready != 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -188,9 +205,13 @@ jobs:
         if: steps.receipt.outputs.ready != 'true'
         env:
           GH_TOKEN: ${{ secrets.SDK_REPO_TOKEN }}
-        run: uv run --no-project --python 3.12 python deploy/release/sdk_inputs.py download windows-x64 "$env:RUNNER_TEMP/sdk-archives"
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+            throw 'SDK_REPO_TOKEN is missing. Check the sdk-build environment and the reusable workflow secret mapping.'
+          }
+          uv run --no-project --python 3.12 python deploy/release/sdk_inputs.py download windows-x64 "$env:RUNNER_TEMP/sdk-archives"
       - name: Build and verify both Windows bundles
-        if: steps.receipt.outputs.ready != 'true'
+        if: inputs.mode != 'sdk-check' && steps.receipt.outputs.ready != 'true'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

@@ -2,11 +2,18 @@ name: Release Please
 on:
   push:
     branches: [master]
+  workflow_dispatch:
+    inputs:
+      commit:
+        type: string
+        description: Exact master commit for a read-only SDK acquisition rehearsal
+        required: true
 
 permissions: {}
 
 jobs:
   version:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -25,17 +32,16 @@ jobs:
 
   stage:
     needs: version
-    if: needs.version.outputs.created == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/master' &&
+          ((github.event_name == 'workflow_dispatch' && needs.version.result == 'skipped') ||
+           (github.event_name == 'push' && needs.version.result == 'success' && needs.version.outputs.created == 'true')) }}
     permissions:
-      actions: write
-    steps:
-      - name: Dispatch draft staging on master
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ needs.version.outputs.sha }}
-          RELEASE_TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref master \
-            -f mode=stage -f commit="$RELEASE_SHA" -f tag="$RELEASE_TAG"
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      mode: ${{ github.event_name == 'workflow_dispatch' && 'sdk-check' || 'stage' }}
+      commit: ${{ github.event_name == 'workflow_dispatch' && inputs.commit || needs.version.outputs.sha }}
+      tag: ${{ needs.version.outputs.tag }}
+    secrets:
+      SDK_REPO_TOKEN: ${{ secrets.SDK_REPO_TOKEN }}
