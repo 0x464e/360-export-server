@@ -15,7 +15,6 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from artifacts import write_json
 from sdk_inputs import LIMIT
 
 
@@ -27,8 +26,6 @@ def smoke(zip_path: Path, kind: str, version: str, revision: str) -> None:
         root = Path(directory)
         with zipfile.ZipFile(zip_path) as archive:
             archive.extractall(root)
-            installed = {f.filename: {"bytes": f.file_size, "crc32": f"{f.CRC:08x}"}
-                         for f in archive.infolist()}
         package = root / f"360-export-{kind}"
         exe = package / "python" / "python.exe"
         info = json.loads((package / "BUILD-INFO.json").read_text(encoding="utf-8"))
@@ -41,21 +38,13 @@ def smoke(zip_path: Path, kind: str, version: str, revision: str) -> None:
         output = subprocess.check_output(command + ["--diagnostics"], cwd=root, env=env, text=True, timeout=60)
         diagnostics = json.loads(output.splitlines()[-1])
         assert diagnostics["sdk"] == "3.2.0" and diagnostics["models"], diagnostics
-        inventory = {"zip_entries": installed, **info, "diagnostics": diagnostics, "tools": {}}
-        inventory["python"] = json.loads(subprocess.check_output([str(exe), "-c",
-            "import json,sys; from importlib.metadata import distributions; "
-            "print(json.dumps({'version':sys.version,'packages':sorted((d.metadata['Name'],d.version) "
-            "for d in distributions())}))"], cwd=root, env=env, text=True, timeout=30))
-        inventory["tool_inputs"] = json.loads((package / "tool-notices/windows-tools.json").read_text(encoding="utf-8"))
         for program, flag in [("ffmpeg", "-buildconf"), ("ffprobe", "-version"), ("exiftool", "-ver")]:
             details = subprocess.check_output([str(package / "tools" / f"{program}.exe"), flag],
                                               cwd=root, env=env, text=True, stderr=subprocess.STDOUT, timeout=30)
             assert "--enable-nonfree" not in details
-            inventory["tools"][program] = details.strip()
             print(details.strip() if program == "ffmpeg" else details.splitlines()[0])
         if standalone:
             controller(command, root, env, package)
-        write_json(zip_path.parent / f"inventory-windows-{kind}.json", inventory)
 
 
 def controller(command, root, env, package):
