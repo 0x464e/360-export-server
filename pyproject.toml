@@ -1,6 +1,6 @@
 [project]
 name = "360-export-server"
-version = "0.1.0"
+version = "0.1.1"
 description = "Self-hosted Insta360 import and stitching for external media libraries"
 license = "MIT"
 requires-python = ">=3.12"
