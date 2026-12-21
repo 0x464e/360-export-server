@@ -20,10 +20,25 @@ case "$target/$arch" in
     ;;
   *) exit 2 ;;
 esac
-docker buildx build --load --platform "linux/$arch" --target "$target" --tag "$image" \
+output=(--load --tag "$image")
+if [[ -n "${PUBLISH_IMAGE:-}" ]]; then
+  metadata=$(mktemp)
+  trap 'rm -f "$metadata"' EXIT
+  output=(--output "type=image,name=$PUBLISH_IMAGE,push-by-digest=true,name-canonical=true,push=true"
+    --provenance=false --sbom=false --metadata-file "$metadata")
+fi
+docker buildx build "${output[@]}" --platform "linux/$arch" --target "$target" \
   --label "org.opencontainers.image.source=https://github.com/0x464e/360-export-server" \
   --label "org.opencontainers.image.revision=$revision" --label "org.opencontainers.image.version=$version" \
   --label "org.opencontainers.image.description=$description" --label "org.opencontainers.image.licenses=$licenses" \
   "${args[@]}" .
+if [[ -n "${PUBLISH_IMAGE:-}" ]]; then
+  digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$metadata")
+  image="$PUBLISH_IMAGE@$digest"
+  docker pull --platform "linux/$arch" "$image"
+fi
 uv run --locked python tests/compose_smoke.py "${smoke[@]}" --platform "linux/$arch" --image "$image"
 docker image inspect --format 'Verified {{.Os}}/{{.Architecture}} image {{.Id}} at {{.Size}} bytes' "$image"
+if [[ -n "${PUBLISH_IMAGE:-}" ]]; then
+  echo "$target-$arch=$digest" >> "$GITHUB_OUTPUT"
+fi

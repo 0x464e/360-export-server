@@ -6,7 +6,7 @@ on:
     inputs:
       commit:
         type: string
-        description: Exact master commit for a read-only SDK acquisition rehearsal
+        description: Exact master commit for a non-publishing packaging rehearsal
         required: true
 
 permissions: {}
@@ -14,6 +14,7 @@ permissions: {}
 jobs:
   version:
     if: github.event_name == 'push'
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -24,13 +25,21 @@ jobs:
       sha: ${{ steps.release.outputs.sha }}
       tag: ${{ steps.release.outputs.tag_name }}
     steps:
+      - name: Check Release Please credential
+        env:
+          ACTIONS_PAT: ${{ secrets.ACTIONS_PAT }}
+        run: |
+          if [[ -z "$ACTIONS_PAT" ]]; then
+            echo "::error::ACTIONS_PAT is missing from the release environment."
+            exit 1
+          fi
       - id: release
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.ACTIONS_PAT }}
           target-branch: master
 
-  stage:
+  artifacts:
     needs: version
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/master' &&
@@ -40,8 +49,8 @@ jobs:
       contents: write
     uses: ./.github/workflows/release.yml
     with:
-      mode: ${{ github.event_name == 'workflow_dispatch' && 'sdk-check' || 'stage' }}
       commit: ${{ github.event_name == 'workflow_dispatch' && inputs.commit || needs.version.outputs.sha }}
       tag: ${{ needs.version.outputs.tag }}
     secrets:
       SDK_REPO_TOKEN: ${{ secrets.SDK_REPO_TOKEN }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

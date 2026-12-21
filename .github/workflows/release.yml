@@ -4,27 +4,12 @@ on:
     secrets:
       SDK_REPO_TOKEN:
         required: true
-      # Keep the publish-only environment secret visible to the workflow linter.
-      # Release Please does not pass this secret or request publication.
       DOCKERHUB_TOKEN:
-        required: false
-    inputs:
-      mode: {type: string, required: true}
-      commit: {type: string, required: false}
-      tag: {type: string, required: false}
-  workflow_dispatch:
-    inputs:
-      mode:
-        type: choice
-        description: Rehearse locally on runners, stage a draft, or publish a reviewed draft
-        options: [controller, rehearse, stage, publish]
         required: true
-      commit:
-        type: string
-        description: Exact master commit for rehearsal, or optional SHA to verify when using a tag
-      tag:
-        type: string
-        description: Existing vX.Y.Z draft tag for stage or publish
+    inputs:
+      commit: {type: string, required: true}
+      # An empty tag rehearses both Linux and Windows packaging without publishing.
+      tag: {type: string, required: false}
 
 permissions:
   contents: read
@@ -33,15 +18,20 @@ concurrency:
   group: export360-release-${{ inputs.tag || inputs.commit }}
   cancel-in-progress: false
 
+env:
+  IMAGE: docker.io/0x464e/360-export-server
+  RELEASE_TAG: ${{ inputs.tag }}
+
 jobs:
   plan:
-    if: inputs.mode != '' && github.repository == '0x464e/360-export-server' && github.ref == 'refs/heads/master'
+    if: github.repository == '0x464e/360-export-server' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -50,168 +40,120 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          MODE: ${{ inputs.mode }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          REQUESTED_SHA: ${{ inputs.commit }}
+          RELEASE_SHA: ${{ inputs.commit }}
         run: |
-          case "$MODE" in
-            stage|publish)
-              [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-              sha=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
-              gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' | grep -Fx true
-              [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$sha" ]]
-              ;;
-            rehearse|controller|sdk-check)
-              [[ -z "$RELEASE_TAG" ]]
-              sha=$REQUESTED_SHA
-              ;;
-            *) exit 2 ;;
-          esac
-          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
-          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
-          git checkout --detach "$sha"
+          [[ "$RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$RELEASE_SHA" "$GITHUB_SHA"
+          git checkout --detach "$RELEASE_SHA"
           version=$(python3 deploy/release/version.py)
-          [[ -z "$RELEASE_TAG" || "$RELEASE_TAG" == "v$version" ]]
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Mode: $MODE. Building $version from $sha." >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            [[ "$RELEASE_TAG" == "v$version" ]]
+            [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$RELEASE_SHA" ]]
+            [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" == true ]]
+          fi
+          echo "sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  controller:
-    if: inputs.mode != 'publish' && inputs.mode != 'sdk-check'
+  linux:
     needs: plan
-    name: Package controller (${{ matrix.arch }})
+    name: Package Linux ${{ matrix.target }} (${{ matrix.arch }})
+    environment: release
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {arch: amd64, runner: ubuntu-24.04}
-          - {arch: arm64, runner: ubuntu-24.04-arm}
+          - {target: controller, arch: amd64, runner: ubuntu-24.04}
+          - {target: controller, arch: arm64, runner: ubuntu-24.04-arm}
+          - {target: full, arch: amd64, runner: ubuntu-24.04}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
-    permissions:
-      contents: write
-    env:
-      ARCH: ${{ matrix.arch }}
-      RELEASE_TAG: ${{ inputs.tag }}
-      RELEASE_SHA: ${{ needs.plan.outputs.sha }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - id: receipt
-        if: inputs.mode == 'stage'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/release/artifacts.py check "$RELEASE_TAG" "$RELEASE_SHA" --target "controller-$ARCH"
-      - if: steps.receipt.outputs.ready != 'true'
-        uses: ./.github/actions/linux-fixtures
-      - if: steps.receipt.outputs.ready != 'true'
-        run: bash deploy/release/linux-image.sh controller "$ARCH" 360-export-server:controller
-      - if: inputs.mode == 'stage' && steps.receipt.outputs.ready != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 deploy/release/artifacts.py stage "$RELEASE_TAG" "$RELEASE_SHA" \
-            --target "controller-$ARCH" --image 360-export-server:controller --directory "$RUNNER_TEMP/stage"
-
-  full:
-    if: inputs.mode == 'stage' || inputs.mode == 'rehearse' || inputs.mode == 'sdk-check'
-    needs: plan
-    name: Package full Linux image
-    runs-on: ubuntu-24.04
     timeout-minutes: 75
-    environment: sdk-build
-    permissions:
-      contents: write
+    outputs:
+      controller-amd64: ${{ steps.package.outputs.controller-amd64 }}
+      controller-arm64: ${{ steps.package.outputs.controller-arm64 }}
+      full-amd64: ${{ steps.package.outputs.full-amd64 }}
     env:
-      RELEASE_TAG: ${{ inputs.tag }}
-      RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ needs.plan.outputs.sha }}
-          fetch-depth: 0
           persist-credentials: false
-      - id: receipt
-        if: inputs.mode == 'stage'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/release/artifacts.py check "$RELEASE_TAG" "$RELEASE_SHA" --target full-amd64
-      - name: Check runner workspace
-        if: inputs.mode != 'sdk-check' && steps.receipt.outputs.ready != 'true'
+      - name: Check full image workspace
+        if: matrix.target == 'full'
         run: |
           # These unused toolchains are preinstalled on this disposable hosted runner.
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h "$RUNNER_TEMP"
           test "$(df --output=avail -BG "$RUNNER_TEMP" | tail -1 | tr -dc '0-9')" -ge 20
-      - if: inputs.mode != 'sdk-check' && steps.receipt.outputs.ready != 'true'
-        uses: ./.github/actions/linux-fixtures
+      - uses: ./.github/actions/linux-fixtures
       - name: Download verified private SDK assets
-        if: steps.receipt.outputs.ready != 'true'
+        if: matrix.target == 'full'
         env:
           GH_TOKEN: ${{ secrets.SDK_REPO_TOKEN }}
         run: |
           if [[ -z "${GH_TOKEN:-}" ]]; then
-            echo "::error::SDK_REPO_TOKEN is missing. Check the sdk-build environment and the reusable workflow secret mapping."
+            echo "::error::SDK_REPO_TOKEN is missing from the release environment."
             exit 1
           fi
           python3 deploy/release/sdk_inputs.py download linux-amd64 "$RUNNER_TEMP/sdk-archives"
-      - name: Build and verify the full image without a GPU
-        if: inputs.mode != 'sdk-check' && steps.receipt.outputs.ready != 'true'
+      - name: Extract full image build inputs
+        if: matrix.target == 'full'
         run: |
           python3 deploy/release/sdk_inputs.py extract linux-amd64 "$RUNNER_TEMP/sdk-archives" "$RUNNER_TEMP/sdk"
           rm -rf "$RUNNER_TEMP/sdk-archives"
-          SDK_ROOT="$RUNNER_TEMP/sdk" bash deploy/release/linux-image.sh full amd64 360-export-server:full
-          rm -rf "$RUNNER_TEMP/sdk"
-      - if: inputs.mode == 'stage' && steps.receipt.outputs.ready != 'true'
+      - name: Sign in to Docker Hub
+        if: inputs.tag != ''
+        shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          python3 deploy/release/artifacts.py stage "$RELEASE_TAG" "$RELEASE_SHA" \
-            --target full-amd64 --image 360-export-server:full --directory "$RUNNER_TEMP/stage"
+          if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
+            echo "::error::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is missing from the release environment."
+            exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+      - name: Set up Buildx registry exporter
+        if: inputs.tag != ''
+        run: docker buildx create --use --driver docker-container
+      - name: Build and verify Linux package
+        id: package
+        env:
+          SDK_ROOT: ${{ runner.temp }}/sdk
+          PUBLISH_IMAGE: ${{ inputs.tag != '' && env.IMAGE || '' }}
+        run: bash deploy/release/linux-image.sh "$TARGET" "$ARCH" "360-export-server:$TARGET"
 
   windows:
-    if: inputs.mode == 'stage' || inputs.mode == 'rehearse' || inputs.mode == 'sdk-check'
     needs: plan
     name: Package Windows x64 ZIPs
     runs-on: windows-2025
     timeout-minutes: 75
-    environment: sdk-build
+    environment: release
     permissions:
       contents: write
     env:
-      RELEASE_TAG: ${{ inputs.tag }}
-      RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ needs.plan.outputs.sha }}
-          fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - id: receipt
-        if: inputs.mode == 'stage'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: uv run --no-project --python 3.12 python deploy/release/artifacts.py check $env:RELEASE_TAG $env:RELEASE_SHA --target windows-x64
-      - if: inputs.mode != 'sdk-check' && steps.receipt.outputs.ready != 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Download verified private SDK assets
-        if: steps.receipt.outputs.ready != 'true'
         env:
           GH_TOKEN: ${{ secrets.SDK_REPO_TOKEN }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
-            throw 'SDK_REPO_TOKEN is missing. Check the sdk-build environment and the reusable workflow secret mapping.'
+            throw 'SDK_REPO_TOKEN is missing from the release environment.'
           }
           uv run --no-project --python 3.12 python deploy/release/sdk_inputs.py download windows-x64 "$env:RUNNER_TEMP/sdk-archives"
       - name: Build and verify both Windows bundles
-        if: inputs.mode != 'sdk-check' && steps.receipt.outputs.ready != 'true'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -220,42 +162,78 @@ jobs:
           uv run --locked python deploy/release/sdk_inputs.py extract windows-x64 "$env:RUNNER_TEMP/sdk-archives" "$env:RUNNER_TEMP/sdk"
           Remove-Item -Recurse -Force "$env:RUNNER_TEMP/sdk-archives"
           uv run --locked python deploy/release/windows_tools.py "$env:RUNNER_TEMP/tools"
-          ./deploy/release/windows-packages.ps1 -Sdk "$env:RUNNER_TEMP/sdk" -Tools "$env:RUNNER_TEMP/tools" -Output "$env:RUNNER_TEMP/stage"
-      - if: inputs.mode == 'stage' && steps.receipt.outputs.ready != 'true'
+          ./deploy/release/windows-packages.ps1 -Sdk "$env:RUNNER_TEMP/sdk" -Tools "$env:RUNNER_TEMP/tools" -Output "$env:RUNNER_TEMP/windows"
+      - name: Upload Windows packages and checksums to the draft
+        if: inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: pwsh
         run: |
-          uv run --locked python deploy/release/artifacts.py stage $env:RELEASE_TAG $env:RELEASE_SHA --target windows-x64 --directory "$env:RUNNER_TEMP/stage"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $files = "360-export-server-${env:VERSION}-win-x64.zip", "360-export-worker-${env:VERSION}-win-x64.zip"
+          $output = Join-Path $env:RUNNER_TEMP 'windows'
+          $paths = $files | ForEach-Object { Join-Path $output $_ }
+          $checksums = Join-Path $output 'SHA256SUMS.txt'
+          $paths | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $_)"
+          } | Set-Content -LiteralPath $checksums -Encoding ascii
+          gh release upload $env:RELEASE_TAG @paths $checksums --clobber
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'publish'
-    needs: plan
-    name: Publish reviewed draft
+    if: inputs.tag != ''
+    needs: [plan, linux, windows]
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    environment: release-publish
+    timeout-minutes: 15
+    environment: release
     concurrency:
       group: export360-docker-publication
       cancel-in-progress: false
     permissions:
       contents: write
     env:
-      RELEASE_TAG: ${{ inputs.tag }}
-      RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      FULL_DIGEST: ${{ needs.linux.outputs.full-amd64 }}
+      AMD64_DIGEST: ${{ needs.linux.outputs.controller-amd64 }}
+      ARM64_DIGEST: ${{ needs.linux.outputs.controller-arm64 }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Sign in to Docker Hub
+      - name: Verify the draft and required artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for digest in "$FULL_DIGEST" "$AMD64_DIGEST" "$ARM64_DIGEST"; do
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          done
+          gh release view "$RELEASE_TAG" --json isDraft,assets |
+            jq -e --arg version "$VERSION" '
+              .isDraft and
+              ([.assets[] | select(.state == "uploaded" and .size > 0) | .name] | sort) ==
+              ["360-export-server-\($version)-win-x64.zip", "360-export-worker-\($version)-win-x64.zip", "SHA256SUMS.txt"]
+              and (.assets | length == 3)'
+      - name: Publish the validated Docker images
+        shell: bash
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
-      - name: Verify the draft, transfer the approved image contents and publish
+        run: |
+          if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
+            echo "::error::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is missing from the release environment."
+            exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          docker buildx imagetools create --prefer-index=false \
+            -t "$IMAGE:$VERSION" "$IMAGE@$FULL_DIGEST"
+          docker buildx imagetools create \
+            -t "$IMAGE:$VERSION-controller" "$IMAGE@$AMD64_DIGEST" "$IMAGE@$ARM64_DIGEST"
+          [[ "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")" == "$FULL_DIGEST" ]]
+          docker buildx imagetools inspect --raw "$IMAGE:$VERSION-controller" |
+            jq -e --arg amd64 "$AMD64_DIGEST" --arg arm64 "$ARM64_DIGEST" '
+              ([.manifests[] | [.platform.os, .platform.architecture, .digest]] | sort) ==
+              [["linux", "amd64", $amd64], ["linux", "arm64", $arm64]]'
+          docker buildx imagetools create --prefer-index=false -t "$IMAGE:latest" "$IMAGE@$FULL_DIGEST"
+          docker buildx imagetools create -t "$IMAGE:controller" "$IMAGE:$VERSION-controller"
+      - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/release/artifacts.py publish "$RELEASE_TAG" "$RELEASE_SHA" --directory "$RUNNER_TEMP/publish"
-      - if: always()
-        run: docker logout
+        run: gh release edit "$RELEASE_TAG" --draft=false --verify-tag
