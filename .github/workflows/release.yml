@@ -1,10 +1,5 @@
 name: Release artifacts
 on:
-  workflow_call:
-    inputs:
-      mode: {type: string, required: true}
-      commit: {type: string, required: false}
-      tag: {type: string, required: false}
   workflow_dispatch:
     inputs:
       mode:
