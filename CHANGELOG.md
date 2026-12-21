@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/0x464e/360-export-server/compare/v0.1.0...v0.1.1) (2026-12-21)
+
+
+### Continuous Integration
+
+* Automate release builds and publication ([#4](https://github.com/0x464e/360-export-server/issues/4)) ([ca2f050](https://github.com/0x464e/360-export-server/commit/ca2f050925f398f3627e97cb02b8f29d80965eb5))
+* Forward the protected SDK secret to release staging ([1a501f3](https://github.com/0x464e/360-export-server/commit/1a501f3bc048effa855064c664ea2fdf02290c22))
+
 ## 0.1.0 (2026-12-20)
 
 
